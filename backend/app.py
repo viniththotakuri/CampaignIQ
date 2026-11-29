@@ -14,7 +14,7 @@ Central Flask application providing REST APIs for:
 import os
 from pathlib import Path
 from datetime import datetime
-from flask import Flask, jsonify, request, session, send_from_directory
+from flask import Flask, jsonify, request, session, send_from_directory, Response
 from flask_cors import CORS
 
 from database import engine, SessionLocal, init_db
@@ -34,6 +34,16 @@ from assignment_service import (
 from analytics_service import (
     get_team_leader_analytics,
     get_agent_personal_analytics
+)
+from customer_service import (
+    validate_customer_payload,
+    find_duplicate_customer,
+    compute_customer_statuses,
+    enrich_customer_dict,
+    generate_csv_template,
+    process_csv_import,
+    get_import_report,
+    generate_rejected_rows_csv
 )
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
@@ -352,7 +362,7 @@ def api_campaign_prioritized_customers(campaign_id):
 def api_list_customers():
     """
     Returns paginated list of bank customer records from the Customer table.
-    Supports search (name, phone, job), job filter, and education filter.
+    Supports search (id, name, phone, job), demographic filters, and operational status filter.
     """
     import math
     page = max(1, request.args.get("page", 1, type=int))
@@ -360,46 +370,323 @@ def api_list_customers():
     search = request.args.get("search", "").strip()
     job_filter = request.args.get("job", "").strip()
     education_filter = request.args.get("education", "").strip()
+    marital_filter = request.args.get("marital", "").strip()
+    housing_filter = request.args.get("housing", "").strip()
+    loan_filter = request.args.get("loan", "").strip()
+    poutcome_filter = request.args.get("poutcome", "").strip()
+    status_filter = request.args.get("status", "").strip()
 
     db = SessionLocal()
     try:
+        total_pool = db.query(Customer).count()
         query = db.query(Customer)
 
         if search:
             search_pattern = f"%{search}%"
-            query = query.filter(
-                (Customer.name.ilike(search_pattern)) |
-                (Customer.phone.ilike(search_pattern)) |
-                (Customer.job.ilike(search_pattern))
-            )
+            if search.isdigit():
+                query = query.filter(
+                    (Customer.id == int(search)) |
+                    (Customer.name.ilike(search_pattern)) |
+                    (Customer.phone.ilike(search_pattern)) |
+                    (Customer.job.ilike(search_pattern))
+                )
+            else:
+                query = query.filter(
+                    (Customer.name.ilike(search_pattern)) |
+                    (Customer.phone.ilike(search_pattern)) |
+                    (Customer.job.ilike(search_pattern))
+                )
 
         if job_filter:
             query = query.filter(Customer.job == job_filter)
-
         if education_filter:
             query = query.filter(Customer.education == education_filter)
+        if marital_filter:
+            query = query.filter(Customer.marital == marital_filter)
+        if housing_filter:
+            query = query.filter(Customer.housing == housing_filter)
+        if loan_filter:
+            query = query.filter(Customer.loan == loan_filter)
+        if poutcome_filter:
+            query = query.filter(Customer.poutcome == poutcome_filter)
 
-        total_count = query.count()
+        sort_order = request.args.get("sort", "id_asc").strip()
+        order_col = Customer.id.desc() if sort_order == "newest" else Customer.id.asc()
+        all_matching = query.order_by(order_col).all()
+        matching_ids = [c.id for c in all_matching]
+        status_map = compute_customer_statuses(db, matching_ids)
+
+        if status_filter:
+            filtered_customers = [
+                c for c in all_matching
+                if status_map.get(c.id, {}).get("customer_status", "New").lower() == status_filter.lower()
+            ]
+        else:
+            filtered_customers = all_matching
+
+        total_count = len(filtered_customers)
         total_pages = math.ceil(total_count / page_size) if total_count > 0 else 1
+        start_idx = (page - 1) * page_size
+        page_customers = filtered_customers[start_idx:start_idx + page_size]
 
-        customers = (
-            query.order_by(Customer.id.asc())
-            .offset((page - 1) * page_size)
-            .limit(page_size)
-            .all()
-        )
+        enriched = [
+            enrich_customer_dict(c, status_map.get(c.id))
+            for c in page_customers
+        ]
 
         return jsonify({
             "status": "success",
             "page": page,
             "page_size": page_size,
+            "total_pool": total_pool,
             "total_count": total_count,
             "total_pages": total_pages,
-            "count": len(customers),
-            "customers": [c.to_dict() for c in customers]
+            "count": len(enriched),
+            "customers": enriched
         })
     finally:
         db.close()
+
+
+@app.route("/api/customers", methods=["POST"])
+def api_create_customer():
+    """Creates a single new customer record after strict validation and duplicate check."""
+    data = request.get_json(silent=True) or {}
+    cleaned, errors = validate_customer_payload(data)
+    if errors:
+        return jsonify({
+            "status": "error",
+            "message": "Customer validation failed. Please check highlighted fields.",
+            "errors": errors
+        }), 400
+
+    db = SessionLocal()
+    try:
+        dup = find_duplicate_customer(db, cleaned["phone"])
+        if dup:
+            return jsonify({
+                "status": "error",
+                "message": f"Duplicate customer detected: phone {cleaned['phone']} is already registered (ID #{dup.id}, {dup.name}).",
+                "errors": {"phone": "Phone number already exists."}
+            }), 409
+
+        customer = Customer(**cleaned)
+        db.add(customer)
+        db.commit()
+        db.refresh(customer)
+
+        return jsonify({
+            "status": "success",
+            "message": f"Customer '{customer.name}' added successfully.",
+            "customer": enrich_customer_dict(customer)
+        }), 201
+    except Exception as e:
+        db.rollback()
+        return jsonify({"status": "error", "message": f"Failed to create customer: {str(e)}"}), 500
+    finally:
+        db.close()
+
+
+@app.route("/api/customers/<int:customer_id>", methods=["GET"])
+def api_get_customer(customer_id):
+    """Returns detailed customer record with ML predictions, assignments, call history, and follow-ups."""
+    db = SessionLocal()
+    try:
+        cust = db.query(Customer).filter_by(id=customer_id).first()
+        if not cust:
+            return jsonify({"status": "error", "message": "Customer not found."}), 404
+
+        status_map = compute_customer_statuses(db, [cust.id])
+        cust_dict = enrich_customer_dict(cust, status_map.get(cust.id))
+
+        preds = (
+            db.query(Prediction)
+            .filter_by(customer_id=customer_id)
+            .order_by(Prediction.created_at.desc())
+            .limit(5)
+            .all()
+        )
+        calls = (
+            db.query(CallLog, User)
+            .join(User, CallLog.agent_id == User.id)
+            .filter(CallLog.customer_id == customer_id)
+            .order_by(CallLog.called_at.desc())
+            .limit(10)
+            .all()
+        )
+        followups = (
+            db.query(FollowUp)
+            .filter_by(customer_id=customer_id)
+            .order_by(FollowUp.scheduled_date.desc())
+            .limit(10)
+            .all()
+        )
+
+        cust_dict["predictions"] = [p.to_dict() for p in preds]
+        cust_dict["recent_calls"] = [
+            {**log.to_dict(), "agent_name": agent.full_name}
+            for log, agent in calls
+        ]
+        cust_dict["followups"] = [f.to_dict() for f in followups]
+
+        return jsonify({"status": "success", "customer": cust_dict})
+    finally:
+        db.close()
+
+
+@app.route("/api/customers/<int:customer_id>", methods=["PUT"])
+def api_update_customer(customer_id):
+    """Updates an existing customer record after validation and duplicate detection."""
+    data = request.get_json(silent=True) or {}
+    db = SessionLocal()
+    try:
+        cust = db.query(Customer).filter_by(id=customer_id).first()
+        if not cust:
+            return jsonify({"status": "error", "message": "Customer not found."}), 404
+
+        # Merge existing customer attributes with incoming updates so partial or full PUT both work
+        merged = cust.to_dict()
+        merged.update(data)
+        cleaned, errors = validate_customer_payload(merged)
+        if errors:
+            return jsonify({
+                "status": "error",
+                "message": "Customer validation failed.",
+                "errors": errors
+            }), 400
+
+        dup = find_duplicate_customer(db, cleaned["phone"], exclude_customer_id=customer_id)
+        if dup:
+            return jsonify({
+                "status": "error",
+                "message": f"Duplicate phone number: {cleaned['phone']} is already assigned to customer #{dup.id}.",
+                "errors": {"phone": "Phone number already exists."}
+            }), 409
+
+        for field, value in cleaned.items():
+            setattr(cust, field, value)
+
+        db.commit()
+        db.refresh(cust)
+        status_map = compute_customer_statuses(db, [cust.id])
+
+        return jsonify({
+            "status": "success",
+            "message": f"Customer '{cust.name}' updated successfully.",
+            "customer": enrich_customer_dict(cust, status_map.get(cust.id))
+        })
+    except Exception as e:
+        db.rollback()
+        return jsonify({"status": "error", "message": f"Failed to update customer: {str(e)}"}), 500
+    finally:
+        db.close()
+
+
+@app.route("/api/customers/<int:customer_id>", methods=["DELETE"])
+def api_delete_customer(customer_id):
+    """
+    Deletes a customer record if they have no historical call logs or follow-ups,
+    preserving operational audit integrity.
+    """
+    db = SessionLocal()
+    try:
+        cust = db.query(Customer).filter_by(id=customer_id).first()
+        if not cust:
+            return jsonify({"status": "error", "message": "Customer not found."}), 404
+
+        has_calls = db.query(CallLog).filter_by(customer_id=customer_id).count() > 0
+        has_followups = db.query(FollowUp).filter_by(customer_id=customer_id).count() > 0
+        if has_calls or has_followups:
+            return jsonify({
+                "status": "error",
+                "message": "Cannot delete customer with existing call logs or scheduled follow-ups. Historical records are preserved."
+            }), 409
+
+        cust_name = cust.name
+        db.delete(cust)
+        db.commit()
+
+        return jsonify({
+            "status": "success",
+            "message": f"Customer '{cust_name}' deleted successfully."
+        })
+    except Exception as e:
+        db.rollback()
+        return jsonify({"status": "error", "message": f"Failed to delete customer: {str(e)}"}), 500
+    finally:
+        db.close()
+
+
+@app.route("/api/customers/template", methods=["GET"])
+def api_download_customer_template():
+    """Downloads a pre-formatted CSV template matching the DB and XGBoost ML schema."""
+    csv_content = generate_csv_template()
+    return Response(
+        csv_content,
+        status=200,
+        mimetype="text/csv",
+        headers={
+            "Content-Disposition": "attachment; filename=campaigniq_customer_template.csv"
+        }
+    )
+
+
+@app.route("/api/customers/import", methods=["POST"])
+def api_import_customers_csv():
+    """Handles bulk CSV upload, validation, duplicate detection, and transactional import."""
+    if "file" not in request.files:
+        return jsonify({"status": "error", "message": "No CSV file uploaded under 'file' field."}), 400
+
+    uploaded = request.files["file"]
+    filename = uploaded.filename or ""
+    file_bytes = uploaded.read()
+
+    db = SessionLocal()
+    try:
+        report = process_csv_import(file_bytes=file_bytes, filename=filename, db=db)
+        return jsonify({
+            "status": "success",
+            "message": (
+                f"CSV processed: {report['imported_count']} imported, "
+                f"{report['duplicates_skipped']} duplicates skipped, "
+                f"{report['invalid_rows_count']} invalid."
+            ),
+            "import_report": report
+        }), 200
+    except ValueError as e:
+        return jsonify({"status": "error", "message": str(e)}), 400
+    except RuntimeError as e:
+        return jsonify({"status": "error", "message": str(e)}), 500
+    except Exception as e:
+        return jsonify({"status": "error", "message": f"Unexpected CSV import error: {str(e)}"}), 500
+    finally:
+        db.close()
+
+
+@app.route("/api/customers/import/<string:import_id>", methods=["GET"])
+def api_get_import_report(import_id):
+    """Returns summary report for a completed CSV bulk import."""
+    report = get_import_report(import_id)
+    if not report:
+        return jsonify({"status": "error", "message": "Import report not found."}), 404
+    return jsonify({"status": "success", "import_report": report})
+
+
+@app.route("/api/customers/import/<string:import_id>/rejected", methods=["GET"])
+def api_download_rejected_csv(import_id):
+    """Downloads rejected/duplicate rows and error reasons as a CSV file."""
+    csv_content = generate_rejected_rows_csv(import_id)
+    if csv_content is None:
+        return jsonify({"status": "error", "message": "Import report not found."}), 404
+
+    return Response(
+        csv_content,
+        status=200,
+        mimetype="text/csv",
+        headers={
+            "Content-Disposition": f"attachment; filename=campaigniq_rejected_rows_{import_id[:8]}.csv"
+        }
+    )
 
 
 @app.route("/api/predict/single", methods=["POST"])
@@ -567,7 +854,11 @@ def list_assignments():
 
     db = SessionLocal()
     try:
-        query = db.query(Assignment, Customer).join(Customer, Assignment.customer_id == Customer.id)
+        query = (
+            db.query(Assignment, Customer, User)
+            .join(Customer, Assignment.customer_id == Customer.id)
+            .join(User, Assignment.agent_id == User.id)
+        )
         if campaign_id:
             query = query.filter(Assignment.campaign_id == campaign_id)
         if agent_id:
@@ -577,10 +868,11 @@ def list_assignments():
 
         records = query.all()
         results = []
-        for assign, cust in records:
+        for assign, cust, agent in records:
             item = assign.to_dict()
             item["customer_name"] = cust.name
             item["customer_phone"] = cust.phone
+            item["agent_name"] = agent.full_name
             results.append(item)
         return jsonify({"status": "success", "count": len(results), "assignments": results})
     finally:
@@ -771,7 +1063,11 @@ def list_calls():
 
     db = SessionLocal()
     try:
-        query = db.query(CallLog, Customer).join(Customer, CallLog.customer_id == Customer.id)
+        query = (
+            db.query(CallLog, Customer, User)
+            .join(Customer, CallLog.customer_id == Customer.id)
+            .join(User, CallLog.agent_id == User.id)
+        )
         if agent_id:
             query = query.filter(CallLog.agent_id == agent_id)
         if campaign_id:
@@ -779,10 +1075,11 @@ def list_calls():
 
         records = query.order_by(CallLog.called_at.desc()).limit(100).all()
         results = []
-        for log, cust in records:
+        for log, cust, agent in records:
             item = log.to_dict()
             item["customer_name"] = cust.name
             item["customer_phone"] = cust.phone
+            item["agent_name"] = agent.full_name
             results.append(item)
         return jsonify({"status": "success", "count": len(results), "calls": results})
     finally:

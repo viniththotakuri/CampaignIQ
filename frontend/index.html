@@ -23,7 +23,7 @@
     <!-- ======================================================================
          SIDEBAR NAVIGATION
          ====================================================================== -->
-    <aside class="sidebar">
+    <aside class="sidebar" id="appSidebar">
       <div class="sidebar-header">
         <div class="brand-icon">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -32,7 +32,7 @@
         </div>
         <div>
           <span class="brand-title">CampaignIQ</span>
-          <span class="brand-badge">PS-8</span>
+          <span class="brand-badge">CRM</span>
         </div>
       </div>
 
@@ -50,16 +50,23 @@
       <!-- Navigation Items -->
       <nav class="sidebar-nav">
         
-        <!-- TEAM LEADER MENU -->
+        <!-- TEAM LEADER MENU (8 Structured Sections) -->
         <div id="navGroupLeader">
-          <div class="nav-section-title">Operations</div>
+          <div class="nav-section-title">Call Center Operations</div>
           
           <a class="nav-item active" data-view="leader-dashboard">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <rect x="3" y="3" width="7" height="7"></rect><rect x="14" y="3" width="7" height="7"></rect>
               <rect x="14" y="14" width="7" height="7"></rect><rect x="3" y="14" width="7" height="7"></rect>
             </svg>
-            <span>Dashboard</span>
+            <span>Overview</span>
+          </a>
+
+          <a class="nav-item" data-view="customers">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle>
+            </svg>
+            <span>Customers</span>
           </a>
 
           <a class="nav-item" data-view="campaigns">
@@ -76,27 +83,20 @@
             <span>Prioritization</span>
           </a>
 
-          <a class="nav-item" data-view="assignments">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="8.5" cy="7" r="4"></circle><polyline points="17 11 19 13 23 9"></polyline>
-            </svg>
-            <span>Workload Assignment</span>
-          </a>
-
-          <div class="nav-section-title">Monitoring</div>
+          <div class="nav-section-title">Team & Execution</div>
 
           <a class="nav-item" data-view="agents">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
             </svg>
-            <span>Calling Agents</span>
+            <span>Agent Management</span>
           </a>
 
           <a class="nav-item" data-view="calls">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path>
             </svg>
-            <span>Call Tracking</span>
+            <span>Call Activities</span>
           </a>
 
           <a class="nav-item" data-view="followups">
@@ -110,14 +110,7 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <line x1="18" y1="20" x2="18" y2="10"></line><line x1="12" y1="20" x2="12" y2="4"></line><line x1="6" y1="20" x2="6" y2="14"></line>
             </svg>
-            <span>Performance Analytics</span>
-          </a>
-
-          <a class="nav-item" data-view="customers">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle>
-            </svg>
-            <span>Customer Database</span>
+            <span>Analytics</span>
           </a>
         </div>
 
@@ -184,12 +177,17 @@
       <!-- Top Navigation -->
       <header class="top-navbar">
         <div class="top-navbar-left">
-          <h1 class="page-title" id="pageTitle">Team Leader Dashboard</h1>
+          <button class="mobile-menu-btn" id="btnMobileMenu" aria-label="Toggle Menu">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="18" x2="21" y2="18"></line>
+            </svg>
+          </button>
+          <h1 class="page-title" id="pageTitle">Operations Overview</h1>
           <div class="global-search-box">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line>
             </svg>
-            <input type="text" id="globalSearchInput" placeholder="Search customer or phone...">
+            <input type="text" id="globalSearchInput" placeholder="Filter visible table...">
           </div>
         </div>
 
@@ -212,17 +210,35 @@
       <main class="content-area">
 
         <!-- ==================================================================
-             VIEW 1: TEAM LEADER DASHBOARD
+             VIEW 1: OVERVIEW DASHBOARD
              ================================================================== -->
         <section class="view-section active" id="view-leader-dashboard">
           
-          <!-- KPI Cards Grid -->
-          <div class="kpi-grid">
+          <div class="filter-bar">
+            <div>
+              <h2 style="font-size: 1.15rem; font-weight: 700;">Call Center Operations Monitor</h2>
+              <p style="font-size: 0.82rem; color: var(--color-text-secondary);">Live telemetry from customer database, ML prioritization, and agent calling activity</p>
+            </div>
+            <div class="filter-group">
+              <select class="form-control" id="overviewCampaignFilter" style="width: 220px; height: 38px; padding: 0.35rem 0.75rem; font-size: 0.84rem;">
+                <option value="">All Campaigns (Global)</option>
+              </select>
+              <button class="btn btn-outline btn-sm" id="btnOverviewManageCustomers">
+                Manage Customers
+              </button>
+              <button class="btn btn-primary btn-sm" id="btnOpenNewCampaignModal">
+                + New Campaign
+              </button>
+            </div>
+          </div>
+
+          <!-- 6 KPI Cards Grid -->
+          <div class="kpi-grid-6">
             <div class="kpi-card">
               <div>
-                <div class="kpi-label">Total Pool</div>
+                <div class="kpi-label">Total Customers</div>
                 <div class="kpi-value" id="kpiTotalCustomers">--</div>
-                <div class="kpi-subtext">Bank Customers in DB</div>
+                <div class="kpi-subtext" id="kpiTotalCustomersSub">Registered in database</div>
               </div>
               <div class="kpi-icon-badge blue">
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle></svg>
@@ -231,137 +247,337 @@
 
             <div class="kpi-card">
               <div>
-                <div class="kpi-label">Calls Completed</div>
-                <div class="kpi-value" id="kpiCallsCompleted">--</div>
-                <div class="kpi-subtext">Outcomes recorded</div>
+                <div class="kpi-label">Active Campaigns</div>
+                <div class="kpi-value" id="kpiActiveCampaigns">--</div>
+                <div class="kpi-subtext" id="kpiActiveCampaignsSub">Out of -- total</div>
               </div>
               <div class="kpi-icon-badge teal">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"></path><line x1="4" y1="22" x2="4" y2="15"></line></svg>
+              </div>
+            </div>
+
+            <div class="kpi-card">
+              <div>
+                <div class="kpi-label">High-Priority Leads</div>
+                <div class="kpi-value" id="kpiHighPriorityLeads">--</div>
+                <div class="kpi-subtext" id="kpiHighPrioritySub">-- uncontacted remaining</div>
+              </div>
+              <div class="kpi-icon-badge rose">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+              </div>
+            </div>
+
+            <div class="kpi-card">
+              <div>
+                <div class="kpi-label">Assigned Customers</div>
+                <div class="kpi-value" id="kpiAssignedCustomers">--</div>
+                <div class="kpi-subtext" id="kpiAssignedSub">-- pending in queues</div>
+              </div>
+              <div class="kpi-icon-badge blue">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="8.5" cy="7" r="4"></circle><polyline points="17 11 19 13 23 9"></polyline></svg>
+              </div>
+            </div>
+
+            <div class="kpi-card">
+              <div>
+                <div class="kpi-label">Calls Completed</div>
+                <div class="kpi-value" id="kpiCallsCompleted">--</div>
+                <div class="kpi-subtext" id="kpiCallsSub">--% conversion rate</div>
+              </div>
+              <div class="kpi-icon-badge green">
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"></polyline></svg>
               </div>
             </div>
 
             <div class="kpi-card">
               <div>
-                <div class="kpi-label">Subscribed Leads</div>
-                <div class="kpi-value" id="kpiSubscriptions">--</div>
-                <div class="kpi-subtext">Term deposit confirmed</div>
-              </div>
-              <div class="kpi-icon-badge green">
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><path d="M8 14s1.5 2 4 2 4-2 4-2"></path><line x1="9" y1="9" x2="9.01" y2="9"></line><line x1="15" y1="9" x2="15.01" y2="9"></line></svg>
-              </div>
-            </div>
-
-            <div class="kpi-card">
-              <div>
-                <div class="kpi-label">Conversion Rate</div>
-                <div class="kpi-value" id="kpiConversionRate">--%</div>
-                <div class="kpi-subtext">Subscription conversion</div>
+                <div class="kpi-label">Pending Follow-ups</div>
+                <div class="kpi-value" id="kpiPendingFollowups">--</div>
+                <div class="kpi-subtext" id="kpiFollowupsSub">-- overdue callbacks</div>
               </div>
               <div class="kpi-icon-badge amber">
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"></polyline><polyline points="17 6 23 6 23 12"></polyline></svg>
-              </div>
-            </div>
-
-            <div class="kpi-card">
-              <div>
-                <div class="kpi-label">High Priority Left</div>
-                <div class="kpi-value" id="kpiHighPriorityRemaining">--</div>
-                <div class="kpi-subtext">Uncontacted hot leads</div>
-              </div>
-              <div class="kpi-icon-badge rose">
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><polyline points="12 6 12 12 16 14"></polyline></svg>
               </div>
             </div>
           </div>
 
-          <!-- Needs Attention Alerts Container -->
-          <div class="card" style="margin-bottom: 1.75rem;">
-            <div class="card-header">
-              <div>
-                <h2 class="card-title">
-                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
-                  Needs Attention
-                </h2>
-                <div class="card-subtitle">Urgent operational items requiring supervisor action</div>
-              </div>
-            </div>
-            <div id="needsAttentionContainer">
-              <div class="empty-state" style="padding: 1.5rem;">
-                <p>No urgent bottlenecks detected in the campaign operations.</p>
-              </div>
-            </div>
-          </div>
-
-          <!-- Charts Row -->
-          <div class="charts-grid">
+          <!-- Charts Row: Campaign Performance, Priority Distribution, Agent Performance -->
+          <div class="charts-grid-3">
             <div class="card">
               <div class="card-header">
                 <div>
-                  <h3 class="card-title">Calling Agent Operational Workload & Results</h3>
-                  <div class="card-subtitle">Completed calls vs Subscriptions per agent</div>
+                  <h3 class="card-title">Campaign Performance</h3>
+                  <div class="card-subtitle">Calls completed vs subscriptions across campaigns</div>
+                </div>
+              </div>
+              <div class="chart-wrapper">
+                <canvas id="chartCampaignPerformance"></canvas>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">Customer Priority Distribution</h3>
+                  <div class="card-subtitle">ML-scored High, Medium & Low tiers</div>
+                </div>
+              </div>
+              <div class="chart-wrapper">
+                <canvas id="chartPriorityDistribution"></canvas>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">Agent Performance</h3>
+                  <div class="card-subtitle">Completed calls vs subscriptions per agent</div>
                 </div>
               </div>
               <div class="chart-wrapper">
                 <canvas id="chartAgentPerformance"></canvas>
               </div>
             </div>
+          </div>
+
+          <!-- Customer Summary Card + Needs Attention -->
+          <div class="overview-two-col">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">Customer Pool Summary</h3>
+                  <div class="card-subtitle">Live database segmentation & campaign readiness</div>
+                </div>
+                <button class="btn btn-primary btn-sm" id="btnCardManageCustomers">
+                  Manage Customers
+                </button>
+              </div>
+              <div class="summary-metrics-grid">
+                <div class="summary-metric-tile">
+                  <div class="summary-metric-label">Total Pool</div>
+                  <div class="summary-metric-value" id="custSummaryTotal">--</div>
+                </div>
+                <div class="summary-metric-tile">
+                  <div class="summary-metric-label">ML Prioritized</div>
+                  <div class="summary-metric-value" id="custSummaryPrioritized">--</div>
+                </div>
+                <div class="summary-metric-tile">
+                  <div class="summary-metric-label">Assigned to Agents</div>
+                  <div class="summary-metric-value" id="custSummaryAssigned">--</div>
+                </div>
+                <div class="summary-metric-tile">
+                  <div class="summary-metric-label">Unassigned</div>
+                  <div class="summary-metric-value" id="custSummaryUnassigned">--</div>
+                </div>
+              </div>
+              <div style="font-size: 0.8rem; color: var(--color-text-secondary); display: flex; justify-content: space-between; align-items: center;">
+                <span>Added in last 7 days: <strong id="custSummaryNew7d">--</strong></span>
+                <a href="javascript:void(0)" onclick="navigateToView('customers')" style="color: var(--color-primary); font-weight: 600; text-decoration: none;">Open Customer Directory &rarr;</a>
+              </div>
+            </div>
 
             <div class="card">
               <div class="card-header">
                 <div>
-                  <h3 class="card-title">Call Outcomes</h3>
-                  <div class="card-subtitle">Disposition breakdown across campaign</div>
+                  <h2 class="card-title">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>
+                    Needs Attention
+                  </h2>
+                  <div class="card-subtitle">Urgent operational items requiring supervisor action</div>
                 </div>
               </div>
-              <div class="chart-wrapper">
-                <canvas id="chartCallOutcomes"></canvas>
+              <div id="needsAttentionContainer">
+                <div class="empty-state" style="padding: 1.5rem;">
+                  <p>Loading operational alerts...</p>
+                </div>
               </div>
             </div>
           </div>
 
-          <!-- Active Campaigns Table -->
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h3 class="card-title">Active Telemarketing Campaigns</h3>
-                <div class="card-subtitle">Monitored term deposit drives</div>
+          <!-- Recent Activities Row -->
+          <div class="overview-two-col">
+            <!-- Recent Call Activities -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">Recent Call Activities</h3>
+                  <div class="card-subtitle">Latest dispositions logged by agents</div>
+                </div>
+                <button class="btn btn-outline btn-sm" onclick="navigateToView('calls')">View All</button>
               </div>
-              <button class="btn btn-primary btn-sm" id="btnOpenNewCampaignModal">
-                + New Campaign
-              </button>
+              <div class="table-container">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Customer</th>
+                      <th>Agent</th>
+                      <th>Outcome</th>
+                      <th>Time</th>
+                    </tr>
+                  </thead>
+                  <tbody id="recentCallsTbody">
+                    <tr><td colspan="4" style="text-align: center; color: var(--color-text-muted);">Loading calls...</td></tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
-            <div class="table-container">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Campaign Name</th>
-                    <th>Target Quota</th>
-                    <th>Status</th>
-                    <th>Prioritized Customers</th>
-                    <th>Priority Breakdown</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody id="dashboardCampaignsTbody">
-                  <tr><td colspan="6" style="text-align: center; color: var(--color-text-muted);">Loading campaigns...</td></tr>
-                </tbody>
-              </table>
+
+            <!-- Recent Campaign Activities -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h3 class="card-title">Recent Campaign Activities</h3>
+                  <div class="card-subtitle">Latest telemarketing drives & ML scoring progress</div>
+                </div>
+                <button class="btn btn-outline btn-sm" onclick="navigateToView('campaigns')">View All</button>
+              </div>
+              <div class="table-container">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Campaign</th>
+                      <th>Progress</th>
+                      <th>Status</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="dashboardCampaignsTbody">
+                    <tr><td colspan="4" style="text-align: center; color: var(--color-text-muted);">Loading campaigns...</td></tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
 
         </section>
 
         <!-- ==================================================================
-             VIEW 2: CAMPAIGNS MANAGEMENT
+             VIEW 2: CUSTOMER MANAGEMENT (SEPARATE PAGE)
+             ================================================================== -->
+        <section class="view-section" id="view-customers">
+          <div class="filter-bar">
+            <div>
+              <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+                <h2 style="font-size: 1.2rem; font-weight: 700;">Customer Management</h2>
+                <span class="badge badge-info" id="customersTotalPoolBadge">0 Total Customers</span>
+              </div>
+              <p style="font-size: 0.82rem; color: var(--color-text-secondary); margin-top: 0.2rem;">Add, edit, validate, and bulk-import bank customer profiles ready for ML campaign scoring</p>
+            </div>
+            <div class="filter-group" style="flex-wrap: wrap;">
+              <button class="btn btn-outline" id="btnDownloadCsvTemplate">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+                Download CSV Template
+              </button>
+              <button class="btn btn-outline" id="btnOpenImportCsvModal">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line></svg>
+                Import CSV
+              </button>
+              <button class="btn btn-primary" id="btnOpenAddCustomerModal">
+                + Add Customer
+              </button>
+            </div>
+          </div>
+
+          <!-- Search & Demographic/Status Filters -->
+          <div class="customer-filters-card">
+            <div class="customer-filter-inputs">
+              <input type="text" id="inputCustomerSearch" class="form-control search-input" placeholder="Search ID, name, phone, or job...">
+              <select class="form-control" id="filterCustJob">
+                <option value="">All Jobs</option>
+                <option value="admin.">admin.</option>
+                <option value="blue-collar">blue-collar</option>
+                <option value="entrepreneur">entrepreneur</option>
+                <option value="housemaid">housemaid</option>
+                <option value="management">management</option>
+                <option value="retired">retired</option>
+                <option value="self-employed">self-employed</option>
+                <option value="services">services</option>
+                <option value="student">student</option>
+                <option value="technician">technician</option>
+                <option value="unemployed">unemployed</option>
+                <option value="unknown">unknown</option>
+              </select>
+              <select class="form-control" id="filterCustEducation">
+                <option value="">All Education</option>
+                <option value="university.degree">university.degree</option>
+                <option value="high.school">high.school</option>
+                <option value="professional.course">professional.course</option>
+                <option value="basic.9y">basic.9y</option>
+                <option value="basic.6y">basic.6y</option>
+                <option value="basic.4y">basic.4y</option>
+                <option value="illiterate">illiterate</option>
+                <option value="unknown">unknown</option>
+              </select>
+              <select class="form-control" id="filterCustHousing">
+                <option value="">Housing: Any</option>
+                <option value="yes">Housing: Yes</option>
+                <option value="no">Housing: No</option>
+                <option value="unknown">Housing: Unknown</option>
+              </select>
+              <select class="form-control" id="filterCustStatus">
+                <option value="">All Statuses</option>
+                <option value="New">New</option>
+                <option value="Prioritized">Prioritized</option>
+                <option value="Assigned">Assigned</option>
+                <option value="In Progress">In Progress</option>
+                <option value="Subscribed">Subscribed</option>
+                <option value="Interested">Interested</option>
+                <option value="Follow-up Required">Follow-up Required</option>
+                <option value="Unreachable">Unreachable</option>
+                <option value="Not Interested">Not Interested</option>
+              </select>
+            </div>
+            <button class="btn btn-sm btn-outline" id="btnClearCustomerFilters">Clear Filters</button>
+          </div>
+
+          <div class="card" style="padding: 0; overflow: hidden;">
+            <div class="table-container" style="border: none; border-radius: 0;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Customer ID</th>
+                    <th>Customer Name</th>
+                    <th>Age</th>
+                    <th>Job</th>
+                    <th>Contact</th>
+                    <th>Loans</th>
+                    <th>Customer Status</th>
+                    <th style="text-align: right;">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="customersTableTbody">
+                  <tr><td colspan="8" class="empty-state">Loading customers...</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="card-footer" style="display: flex; justify-content: space-between; align-items: center; padding: 0.9rem 1.25rem; border-top: 1px solid var(--color-border); background: var(--color-surface); flex-wrap: wrap; gap: 0.75rem;">
+              <div style="font-size: 0.85rem; color: var(--color-text-secondary);" id="customerPoolPageInfo">
+                Showing records
+              </div>
+              <div style="display: flex; align-items: center; gap: 0.5rem;">
+                <select class="form-control" id="selectCustomerPageSize" style="width: auto; height: 32px; padding: 0.2rem 0.5rem; font-size: 0.8rem;">
+                  <option value="10" selected>10 / page</option>
+                  <option value="25">25 / page</option>
+                  <option value="50">50 / page</option>
+                </select>
+                <button class="btn btn-sm btn-outline" id="btnCustomerPrev" disabled>Previous</button>
+                <button class="btn btn-sm btn-outline" id="btnCustomerNext" disabled>Next</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================================================================
+             VIEW 3: CAMPAIGNS MANAGEMENT
              ================================================================== -->
         <section class="view-section" id="view-campaigns">
           <div class="filter-bar">
             <div>
               <h2 style="font-size: 1.15rem; font-weight: 700;">Campaign Lifecycle Management</h2>
-              <p style="font-size: 0.82rem; color: var(--color-text-secondary);">Launch and score term deposit campaigns using the background ML engine</p>
+              <p style="font-size: 0.82rem; color: var(--color-text-secondary);">Create, launch, and score term deposit campaigns using the XGBoost ML pipeline</p>
             </div>
             <button class="btn btn-primary" id="btnOpenNewCampaignModal2">
-              + Launch New Campaign
+              + Create Campaign
             </button>
           </div>
 
@@ -389,16 +605,19 @@
         </section>
 
         <!-- ==================================================================
-             VIEW 3: ML CUSTOMER PRIORITIZATION
+             VIEW 4: ML CUSTOMER PRIORITIZATION
              ================================================================== -->
         <section class="view-section" id="view-predictions">
           <div class="filter-bar">
             <div>
               <h2 style="font-size: 1.15rem; font-weight: 700;">Customer Prioritization Queue</h2>
-              <p style="font-size: 0.82rem; color: var(--color-text-secondary);">Propensity scores generated by your friend's trained XGBoost pipeline</p>
+              <p style="font-size: 0.82rem; color: var(--color-text-secondary);">Propensity scores generated by the trained XGBoost & Missingness-Aware V2 pipeline</p>
             </div>
             <div class="filter-group">
-              <select class="form-control" id="selectPriorityFilter" style="width: 140px; height: 38px;">
+              <select class="form-control" id="selectPrioritizationCampaign" style="width: 240px; height: 38px; padding: 0.35rem 0.75rem;">
+                <!-- Populated via JS -->
+              </select>
+              <select class="form-control" id="selectPriorityFilter" style="width: 150px; height: 38px; padding: 0.35rem 0.75rem;">
                 <option value="">All Priorities</option>
                 <option value="High">High Priority</option>
                 <option value="Medium">Medium Priority</option>
@@ -440,13 +659,13 @@
         </section>
 
         <!-- ==================================================================
-             VIEW 4: WORKLOAD DISTRIBUTION & ASSIGNMENT
+             VIEW 5: AGENT MANAGEMENT (Team Performance + Workload Assignment)
              ================================================================== -->
-        <section class="view-section" id="view-assignments">
+        <section class="view-section" id="view-agents">
           <div class="filter-bar">
             <div>
-              <h2 style="font-size: 1.15rem; font-weight: 700;">Customer Assignment & Workload Distribution</h2>
-              <p style="font-size: 0.82rem; color: var(--color-text-secondary);">Balanced allocation of high-propensity leads to active agents</p>
+              <h2 style="font-size: 1.15rem; font-weight: 700;">Agent Management & Workload Distribution</h2>
+              <p style="font-size: 0.82rem; color: var(--color-text-secondary);">Monitor calling agent queues, conversion performance, and distribute prioritized leads</p>
             </div>
             <div class="filter-group">
               <button class="btn btn-primary" id="btnOpenDistributeModal">
@@ -455,94 +674,92 @@
             </div>
           </div>
 
-          <!-- Assignment Statistics Cards -->
-          <div class="kpi-grid" style="margin-bottom: 1.25rem;">
-            <div class="kpi-card">
-              <div>
-                <div class="kpi-label">Assigned Workload</div>
-                <div class="kpi-value" id="kpiAssignmentsTotal">--</div>
-                <div class="kpi-subtext">Total active assignments</div>
-              </div>
-            </div>
-            <div class="kpi-card">
-              <div>
-                <div class="kpi-label">Pending In Queue</div>
-                <div class="kpi-value" id="kpiAssignmentsPending">--</div>
-                <div class="kpi-subtext">Awaiting agent call</div>
-              </div>
-            </div>
-            <div class="kpi-card">
-              <div>
-                <div class="kpi-label">Completed Calls</div>
-                <div class="kpi-value" id="kpiAssignmentsCompleted">--</div>
-                <div class="kpi-subtext">Finished interactions</div>
+          <div class="subtabs-bar">
+            <button class="subtab-btn active" data-agent-tab="team">Agent Team & Capacity</button>
+            <button class="subtab-btn" data-agent-tab="assignments">Workload Assignments</button>
+          </div>
+
+          <!-- Subtab 1: Agent Team -->
+          <div class="subtab-panel active" id="agentTabTeam">
+            <div class="card">
+              <div class="table-container">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Agent Name</th>
+                      <th>Username</th>
+                      <th>Email</th>
+                      <th>Pending Queue</th>
+                      <th>Calls Completed</th>
+                      <th>Subscriptions</th>
+                      <th>Conversion Rate</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="agentsListTbody">
+                    <!-- Populated via JS -->
+                  </tbody>
+                </table>
               </div>
             </div>
           </div>
 
-          <div class="card">
-            <div class="table-container">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>ID</th>
-                    <th>Customer Name</th>
-                    <th>Phone</th>
-                    <th>Assigned Agent</th>
-                    <th>Priority</th>
-                    <th>Status</th>
-                    <th>Assigned At</th>
-                  </tr>
-                </thead>
-                <tbody id="assignmentsListTbody">
-                  <!-- Populated via JS -->
-                </tbody>
-              </table>
+          <!-- Subtab 2: Workload Assignments -->
+          <div class="subtab-panel" id="agentTabAssignments">
+            <div class="kpi-grid" style="margin-bottom: 1.25rem;">
+              <div class="kpi-card">
+                <div>
+                  <div class="kpi-label">Assigned Workload</div>
+                  <div class="kpi-value" id="kpiAssignmentsTotal">--</div>
+                  <div class="kpi-subtext">Total active assignments</div>
+                </div>
+              </div>
+              <div class="kpi-card">
+                <div>
+                  <div class="kpi-label">Pending In Queue</div>
+                  <div class="kpi-value" id="kpiAssignmentsPending">--</div>
+                  <div class="kpi-subtext">Awaiting agent call</div>
+                </div>
+              </div>
+              <div class="kpi-card">
+                <div>
+                  <div class="kpi-label">Completed Calls</div>
+                  <div class="kpi-value" id="kpiAssignmentsCompleted">--</div>
+                  <div class="kpi-subtext">Finished interactions</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="table-container">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>ID</th>
+                      <th>Customer Name</th>
+                      <th>Phone</th>
+                      <th>Assigned Agent</th>
+                      <th>Priority</th>
+                      <th>Status</th>
+                      <th>Assigned At</th>
+                    </tr>
+                  </thead>
+                  <tbody id="assignmentsListTbody">
+                    <!-- Populated via JS -->
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         </section>
 
         <!-- ==================================================================
-             VIEW 5: CALLING AGENTS
-             ================================================================== -->
-        <section class="view-section" id="view-agents">
-          <div class="filter-bar">
-            <div>
-              <h2 style="font-size: 1.15rem; font-weight: 700;">Calling Agents Team</h2>
-              <p style="font-size: 0.82rem; color: var(--color-text-secondary);">Workload queues and individual conversion performance</p>
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="table-container">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Agent Name</th>
-                    <th>Username</th>
-                    <th>Email</th>
-                    <th>Pending Queue</th>
-                    <th>Calls Completed</th>
-                    <th>Subscriptions</th>
-                    <th>Conversion Rate</th>
-                    <th>Status</th>
-                  </tr>
-                </thead>
-                <tbody id="agentsListTbody">
-                  <!-- Populated via JS -->
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </section>
-
-        <!-- ==================================================================
-             VIEW 6: CALL TRACKING
+             VIEW 6: CALL ACTIVITIES
              ================================================================== -->
         <section class="view-section" id="view-calls">
           <div class="filter-bar">
             <div>
-              <h2 style="font-size: 1.15rem; font-weight: 700;">Call Disposition Logs</h2>
+              <h2 style="font-size: 1.15rem; font-weight: 700;">Call Activities & Disposition Logs</h2>
               <p style="font-size: 0.82rem; color: var(--color-text-secondary);">Audit record of all telemarketing conversations and outcomes</p>
             </div>
           </div>
@@ -610,7 +827,7 @@
         <section class="view-section" id="view-analytics">
           <div class="filter-bar">
             <div>
-              <h2 style="font-size: 1.15rem; font-weight: 700;">Campaign Performance Analytics</h2>
+              <h2 style="font-size: 1.15rem; font-weight: 700;">Campaign & Conversion Analytics</h2>
               <p style="font-size: 0.82rem; color: var(--color-text-secondary);">Comprehensive metrics computed directly from database records</p>
             </div>
           </div>
@@ -619,7 +836,7 @@
             <div class="card">
               <div class="card-header">
                 <div>
-                  <h3 class="card-title">Agent Comparison: Calls vs Subscriptions</h3>
+                  <h3 class="card-title">Agent Conversion Rate Comparison (%)</h3>
                 </div>
               </div>
               <div class="chart-wrapper">
@@ -635,54 +852,6 @@
               </div>
               <div class="chart-wrapper">
                 <canvas id="chartAnalyticsOutcomes"></canvas>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- ==================================================================
-             VIEW 9: CUSTOMER DATABASE
-             ================================================================== -->
-        <section class="view-section" id="view-customers">
-          <div class="filter-bar">
-            <div>
-              <h2 style="font-size: 1.15rem; font-weight: 700;">Customer Benchmark Pool</h2>
-              <p style="font-size: 0.82rem; color: var(--color-text-secondary);">UCI Bank Marketing customer records available for campaigns</p>
-            </div>
-            <div class="filter-group">
-              <input type="text" id="inputCustomerSearch" class="form-control" placeholder="Search name, phone, job..." style="width: 220px; height: 38px;">
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="table-container">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>ID</th>
-                    <th>Name</th>
-                    <th>Phone</th>
-                    <th>Age</th>
-                    <th>Job</th>
-                    <th>Education</th>
-                    <th>Housing Loan</th>
-                    <th>Personal Loan</th>
-                    <th>Prev Contacts</th>
-                    <th>Prev Outcome</th>
-                  </tr>
-                </thead>
-                <tbody id="customersTableTbody">
-                  <!-- Populated via JS -->
-                </tbody>
-              </table>
-            </div>
-            <div class="card-footer" style="display: flex; justify-content: space-between; align-items: center; padding: 0.85rem 1.25rem; border-top: 1px solid var(--color-border); background: var(--color-surface);">
-              <div style="font-size: 0.85rem; color: var(--color-text-secondary);" id="customerPoolPageInfo">
-                Showing records
-              </div>
-              <div style="display: flex; gap: 0.5rem;">
-                <button class="btn btn-sm btn-outline" id="btnCustomerPrev" disabled>Previous</button>
-                <button class="btn btn-sm btn-outline" id="btnCustomerNext" disabled>Next</button>
               </div>
             </div>
           </div>
@@ -1161,6 +1330,351 @@
           </button>
 
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==========================================================================
+       MODAL 5: ADD / EDIT CUSTOMER FORM
+       ========================================================================== -->
+  <div class="modal-overlay" id="modalCustomerForm">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 class="modal-title" id="customerModalTitle">Add New Customer</h3>
+          <p style="font-size: 0.78rem; color: var(--color-text-secondary);">Fields aligned with the SQLite schema & XGBoost ML pipeline (call duration excluded)</p>
+        </div>
+        <button class="close-btn" id="btnCloseCustomerFormModal">&times;</button>
+      </div>
+      <form id="customerFormElement" novalidate>
+        <div class="modal-body">
+          <input type="hidden" id="custFormId">
+
+          <div id="custFormAlert" style="display: none; background: var(--color-danger-light); border: 1px solid var(--color-danger-border); color: var(--color-danger); padding: 0.75rem 1rem; border-radius: var(--radius-md); font-size: 0.84rem; margin-bottom: 1rem;"></div>
+
+          <div class="form-section-heading">1. Personal & Contact Details (Required)</div>
+          <div class="form-grid-3">
+            <div class="form-group-compact">
+              <label class="form-label" for="custName">Full Name *</label>
+              <input type="text" class="form-control" id="custName" placeholder="e.g. Ananya Desai" required>
+              <div class="field-error" id="errCustName"></div>
+            </div>
+            <div class="form-group-compact">
+              <label class="form-label" for="custPhone">Phone Number *</label>
+              <input type="text" class="form-control" id="custPhone" placeholder="e.g. +91 98201 33400" required>
+              <div class="field-error" id="errCustPhone"></div>
+            </div>
+            <div class="form-group-compact">
+              <label class="form-label" for="custAge">Age (17–100) *</label>
+              <input type="number" class="form-control" id="custAge" min="17" max="100" placeholder="e.g. 35" required>
+              <div class="field-error" id="errCustAge"></div>
+            </div>
+          </div>
+
+          <div class="form-section-heading">2. Banking & Demographic Profile (Required)</div>
+          <div class="form-grid-3">
+            <div class="form-group-compact">
+              <label class="form-label" for="custJob">Job *</label>
+              <select class="form-control" id="custJob" required>
+                <option value="">Select Job...</option>
+                <option value="admin.">admin.</option>
+                <option value="blue-collar">blue-collar</option>
+                <option value="entrepreneur">entrepreneur</option>
+                <option value="housemaid">housemaid</option>
+                <option value="management">management</option>
+                <option value="retired">retired</option>
+                <option value="self-employed">self-employed</option>
+                <option value="services">services</option>
+                <option value="student">student</option>
+                <option value="technician">technician</option>
+                <option value="unemployed">unemployed</option>
+                <option value="unknown">unknown</option>
+              </select>
+              <div class="field-error" id="errCustJob"></div>
+            </div>
+            <div class="form-group-compact">
+              <label class="form-label" for="custMarital">Marital Status *</label>
+              <select class="form-control" id="custMarital" required>
+                <option value="">Select Marital...</option>
+                <option value="married">married</option>
+                <option value="single">single</option>
+                <option value="divorced">divorced</option>
+                <option value="unknown">unknown</option>
+              </select>
+              <div class="field-error" id="errCustMarital"></div>
+            </div>
+            <div class="form-group-compact">
+              <label class="form-label" for="custEducation">Education *</label>
+              <select class="form-control" id="custEducation" required>
+                <option value="">Select Education...</option>
+                <option value="university.degree">university.degree</option>
+                <option value="high.school">high.school</option>
+                <option value="professional.course">professional.course</option>
+                <option value="basic.9y">basic.9y</option>
+                <option value="basic.6y">basic.6y</option>
+                <option value="basic.4y">basic.4y</option>
+                <option value="illiterate">illiterate</option>
+                <option value="unknown">unknown</option>
+              </select>
+              <div class="field-error" id="errCustEducation"></div>
+            </div>
+            <div class="form-group-compact">
+              <label class="form-label" for="custDefault">Credit Default *</label>
+              <select class="form-control" id="custDefault" required>
+                <option value="no">no</option>
+                <option value="yes">yes</option>
+                <option value="unknown">unknown</option>
+              </select>
+              <div class="field-error" id="errCustDefault"></div>
+            </div>
+            <div class="form-group-compact">
+              <label class="form-label" for="custHousing">Housing Loan *</label>
+              <select class="form-control" id="custHousing" required>
+                <option value="no">no</option>
+                <option value="yes">yes</option>
+                <option value="unknown">unknown</option>
+              </select>
+              <div class="field-error" id="errCustHousing"></div>
+            </div>
+            <div class="form-group-compact">
+              <label class="form-label" for="custLoan">Personal Loan *</label>
+              <select class="form-control" id="custLoan" required>
+                <option value="no">no</option>
+                <option value="yes">yes</option>
+                <option value="unknown">unknown</option>
+              </select>
+              <div class="field-error" id="errCustLoan"></div>
+            </div>
+          </div>
+
+          <div class="form-section-heading">3. Campaign Contact History (Optional)</div>
+          <div class="form-grid-3">
+            <div class="form-group-compact">
+              <label class="form-label" for="custContact">Contact Channel</label>
+              <select class="form-control" id="custContact">
+                <option value="">-- Optional --</option>
+                <option value="cellular">cellular</option>
+                <option value="telephone">telephone</option>
+              </select>
+              <div class="field-error" id="errCustContact"></div>
+            </div>
+            <div class="form-group-compact">
+              <label class="form-label" for="custMonth">Last Contact Month</label>
+              <select class="form-control" id="custMonth">
+                <option value="">-- Optional --</option>
+                <option value="mar">mar</option>
+                <option value="apr">apr</option>
+                <option value="may">may</option>
+                <option value="jun">jun</option>
+                <option value="jul">jul</option>
+                <option value="aug">aug</option>
+                <option value="sep">sep</option>
+                <option value="oct">oct</option>
+                <option value="nov">nov</option>
+                <option value="dec">dec</option>
+              </select>
+              <div class="field-error" id="errCustMonth"></div>
+            </div>
+            <div class="form-group-compact">
+              <label class="form-label" for="custDayOfWeek">Day of Week</label>
+              <select class="form-control" id="custDayOfWeek">
+                <option value="">-- Optional --</option>
+                <option value="mon">mon</option>
+                <option value="tue">tue</option>
+                <option value="wed">wed</option>
+                <option value="thu">thu</option>
+                <option value="fri">fri</option>
+              </select>
+              <div class="field-error" id="errCustDayOfWeek"></div>
+            </div>
+            <div class="form-group-compact">
+              <label class="form-label" for="custCampaign">Campaign Contacts (1–100)</label>
+              <input type="number" class="form-control" id="custCampaign" min="1" max="100" value="1">
+              <div class="field-error" id="errCustCampaign"></div>
+            </div>
+            <div class="form-group-compact">
+              <label class="form-label" for="custPdays">Pdays (0–999)</label>
+              <input type="number" class="form-control" id="custPdays" min="0" max="999" value="999">
+              <div class="field-error" id="errCustPdays"></div>
+            </div>
+            <div class="form-group-compact">
+              <label class="form-label" for="custPrevious">Previous Contacts (0–100)</label>
+              <input type="number" class="form-control" id="custPrevious" min="0" max="100" value="0">
+              <div class="field-error" id="errCustPrevious"></div>
+            </div>
+            <div class="form-group-compact">
+              <label class="form-label" for="custPoutcome">Previous Outcome</label>
+              <select class="form-control" id="custPoutcome">
+                <option value="nonexistent">nonexistent</option>
+                <option value="failure">failure</option>
+                <option value="success">success</option>
+              </select>
+              <div class="field-error" id="errCustPoutcome"></div>
+            </div>
+          </div>
+
+          <div class="form-section-heading">4. Macroeconomic Context (Optional — Leave Blank for Missingness-Aware V2)</div>
+          <div class="form-grid-3">
+            <div class="form-group-compact">
+              <label class="form-label" for="custEmpVarRate">Emp. Var. Rate (-10 to 10)</label>
+              <input type="number" step="0.1" class="form-control" id="custEmpVarRate" placeholder="e.g. 1.1">
+              <div class="field-error" id="errCustEmpVarRate"></div>
+            </div>
+            <div class="form-group-compact">
+              <label class="form-label" for="custConsPriceIdx">Cons. Price Idx (80–110)</label>
+              <input type="number" step="0.001" class="form-control" id="custConsPriceIdx" placeholder="e.g. 93.994">
+              <div class="field-error" id="errCustConsPriceIdx"></div>
+            </div>
+            <div class="form-group-compact">
+              <label class="form-label" for="custConsConfIdx">Cons. Conf. Idx (-60 to 0)</label>
+              <input type="number" step="0.1" class="form-control" id="custConsConfIdx" placeholder="e.g. -36.4">
+              <div class="field-error" id="errCustConsConfIdx"></div>
+            </div>
+            <div class="form-group-compact">
+              <label class="form-label" for="custEuribor3m">Euribor 3M (0–15)</label>
+              <input type="number" step="0.001" class="form-control" id="custEuribor3m" placeholder="e.g. 4.857">
+              <div class="field-error" id="errCustEuribor3m"></div>
+            </div>
+            <div class="form-group-compact">
+              <label class="form-label" for="custNrEmployed">Nr. Employed (4000–6000)</label>
+              <input type="number" step="0.1" class="form-control" id="custNrEmployed" placeholder="e.g. 5191.0">
+              <div class="field-error" id="errCustNrEmployed"></div>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline" id="btnCancelCustomerFormModal">Cancel</button>
+          <button type="submit" class="btn btn-primary" id="btnSubmitCustomerForm">Save Customer</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ==========================================================================
+       MODAL 6: CUSTOMER DETAILS VIEW
+       ========================================================================== -->
+  <div class="modal-overlay" id="modalCustomerDetail">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 class="modal-title" id="detailCustName">Customer Profile</h3>
+          <p style="font-size: 0.8rem; color: var(--color-text-secondary);" id="detailCustSub">ID & Phone</p>
+        </div>
+        <button class="close-btn" id="btnCloseCustomerDetailModal">&times;</button>
+      </div>
+      <div class="modal-body" id="customerDetailBody">
+        <!-- Populated dynamically -->
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" id="btnCloseCustomerDetailFooter">Close</button>
+        <button class="btn btn-primary" id="btnDetailEditCustomer">Edit Customer</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==========================================================================
+       MODAL 7: DELETE CUSTOMER CONFIRMATION
+       ========================================================================== -->
+  <div class="modal-overlay" id="modalDeleteCustomer">
+    <div class="modal" style="max-width: 440px;">
+      <div class="modal-header">
+        <h3 class="modal-title">Confirm Customer Deletion</h3>
+        <button class="close-btn" id="btnCloseDeleteCustomerModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="deleteCustId">
+        <p style="font-size: 0.9rem; color: var(--color-text-primary); margin-bottom: 0.6rem;">
+          Are you sure you want to delete <strong id="deleteCustName">this customer</strong> (<span id="deleteCustPhone">--</span>)?
+        </p>
+        <p style="font-size: 0.8rem; color: var(--color-text-secondary);">
+          This removes the customer record and any uncalled campaign predictions/assignments. Customers with historical call logs or follow-ups are protected.
+        </p>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" id="btnCancelDeleteCustomer">Cancel</button>
+        <button class="btn btn-danger" id="btnConfirmDeleteCustomer">Delete Customer</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==========================================================================
+       MODAL 8: CSV BULK IMPORT
+       ========================================================================== -->
+  <div class="modal-overlay" id="modalImportCsv">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 class="modal-title">Bulk Customer CSV Import</h3>
+          <p style="font-size: 0.8rem; color: var(--color-text-secondary);">Upload up to 2,000 rows (.csv, max 5 MB). Invalid or duplicate rows are safely reported.</p>
+        </div>
+        <button class="close-btn" id="btnCloseImportCsvModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.85rem; flex-wrap: wrap; gap: 0.5rem;">
+          <div style="font-size: 0.8rem; color: var(--color-text-secondary);">
+            Required columns: <code>name, phone, age, job, marital, education, default, housing, loan</code>
+          </div>
+          <button type="button" class="btn btn-sm btn-outline" id="btnModalDownloadTemplate">
+            Download CSV Template
+          </button>
+        </div>
+
+        <div class="csv-dropzone" id="csvDropzone">
+          <input type="file" id="csvFileInput" accept=".csv,text/csv" style="display: none;">
+          <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="var(--color-primary)" stroke-width="1.8" style="margin-bottom: 0.5rem;">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" y1="3" x2="12" y2="15"></line>
+          </svg>
+          <div style="font-weight: 700; color: var(--color-text-primary);" id="csvSelectedFileName">Click to select a .csv file or drag & drop here</div>
+          <div style="font-size: 0.78rem; color: var(--color-text-secondary); margin-top: 0.25rem;">Supported format: UTF-8 CSV matching CampaignIQ template</div>
+        </div>
+
+        <div id="csvImportReportContainer" style="display: none;">
+          <div style="font-size: 0.88rem; font-weight: 700; color: var(--color-text-primary); margin-bottom: 0.4rem;">Import Summary Report</div>
+          <div class="import-report-grid">
+            <div class="import-stat-box">
+              <div class="import-stat-num" id="impTotalRows">0</div>
+              <div class="import-stat-label">Total Rows</div>
+            </div>
+            <div class="import-stat-box" style="border-color: var(--color-success-border); background: var(--color-success-light);">
+              <div class="import-stat-num" style="color: var(--color-success);" id="impSuccessCount">0</div>
+              <div class="import-stat-label">Successfully Imported</div>
+            </div>
+            <div class="import-stat-box" style="border-color: var(--color-warning-border); background: var(--color-warning-light);">
+              <div class="import-stat-num" style="color: var(--color-warning);" id="impDupCount">0</div>
+              <div class="import-stat-label">Duplicates Skipped</div>
+            </div>
+            <div class="import-stat-box" style="border-color: var(--color-danger-border); background: var(--color-danger-light);">
+              <div class="import-stat-num" style="color: var(--color-danger);" id="impInvalidCount">0</div>
+              <div class="import-stat-label">Invalid Rows</div>
+            </div>
+          </div>
+
+          <div id="impRejectedSection" style="display: none; margin-top: 0.75rem;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
+              <span style="font-size: 0.82rem; font-weight: 700; color: var(--color-text-primary);">Rejected & Duplicate Rows</span>
+              <button type="button" class="btn btn-sm btn-outline" id="btnDownloadRejectedCsv">
+                Download Rejected Rows Report (.csv)
+              </button>
+            </div>
+            <div class="table-container" style="max-height: 200px; overflow-y: auto;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Row #</th>
+                    <th>Type</th>
+                    <th>Name / Phone</th>
+                    <th>Reason</th>
+                  </tr>
+                </thead>
+                <tbody id="impRejectedTbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-outline" id="btnCancelImportCsvModal">Close</button>
+        <button type="button" class="btn btn-primary" id="btnUploadCsvSubmit" disabled>Upload & Import CSV</button>
       </div>
     </div>
   </div>
