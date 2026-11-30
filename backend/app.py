@@ -28,8 +28,12 @@ from ml_engine import (
 from assignment_service import (
     preview_workload_distribution,
     execute_workload_distribution,
+    auto_assign_customers_for_campaign,
+    score_and_assign_unassigned_customers,
+    reassign_customer_assignment,
     get_agent_calling_queue,
-    get_smart_next_recommended_call
+    get_smart_next_recommended_call,
+    _get_agent_workloads
 )
 from analytics_service import (
     get_team_leader_analytics,
@@ -190,6 +194,10 @@ def health_check():
 
 from campaign_service import (
     create_campaign,
+    update_campaign,
+    transition_campaign_status,
+    compute_campaign_performance,
+    score_single_customer_for_campaign,
     launch_campaign_with_batch_prioritization,
     get_campaign_prioritized_customers
 )
@@ -198,23 +206,15 @@ from ml_engine import predict_single
 
 @app.route("/api/campaigns", methods=["GET"])
 def list_campaigns():
-    """Returns all campaigns with live database progress, goal completion, and priority counts."""
+    """Returns all campaigns with live database progress, goal completion, and full performance metrics."""
+    status_filter = request.args.get("status", "").strip().lower()
     db = SessionLocal()
     try:
-        campaigns = db.query(Campaign).order_by(Campaign.created_at.desc()).all()
-        results = []
-        for c in campaigns:
-            c_dict = c.to_dict()
-            c_dict["total_prioritized"] = db.query(Prediction).filter_by(campaign_id=c.id).count()
-            c_dict["high_priority_count"] = db.query(Prediction).filter_by(campaign_id=c.id, priority="High").count()
-            c_dict["medium_priority_count"] = db.query(Prediction).filter_by(campaign_id=c.id, priority="Medium").count()
-            c_dict["low_priority_count"] = db.query(Prediction).filter_by(campaign_id=c.id, priority="Low").count()
-
-            completed_calls = db.query(CallLog).filter_by(campaign_id=c.id).count()
-            c_dict["calls_completed"] = completed_calls
-            c_dict["target_progress"] = round((completed_calls / c.target_calls) * 100, 1) if c.target_calls > 0 else 0.0
-
-            results.append(c_dict)
+        query = db.query(Campaign).order_by(Campaign.created_at.desc())
+        if status_filter:
+            query = query.filter(Campaign.status == status_filter)
+        campaigns = query.all()
+        results = [compute_campaign_performance(c, db) for c in campaigns]
         return jsonify({"status": "success", "campaigns": results})
     finally:
         db.close()
@@ -222,11 +222,15 @@ def list_campaigns():
 
 @app.route("/api/campaigns", methods=["POST"])
 def api_create_campaign():
-    """Creates a new campaign in draft status."""
+    """Creates a new campaign (Created or Active)."""
     data = request.get_json() or {}
     name = data.get("name")
+    product = data.get("product", "Term Deposit")
     description = data.get("description", "")
     target_calls = data.get("target_calls", 50)
+    start_date = data.get("start_date")
+    end_date = data.get("end_date")
+    status = data.get("status", "created")
     created_by = data.get("created_by")
 
     db = SessionLocal()
@@ -243,12 +247,16 @@ def api_create_campaign():
             description=description,
             target_calls=target_calls,
             created_by=created_by,
-            db=db
+            db=db,
+            product=product,
+            start_date=start_date,
+            end_date=end_date,
+            status=status
         )
         return jsonify({
             "status": "success",
-            "message": "Campaign created successfully in draft mode.",
-            "campaign": campaign.to_dict()
+            "message": f"Campaign '{campaign.name}' created ({campaign.status.upper()}).",
+            "campaign": compute_campaign_performance(campaign, db)
         }), 201
     except ValueError as e:
         return jsonify({"status": "error", "message": str(e)}), 400
@@ -260,20 +268,102 @@ def api_create_campaign():
 
 @app.route("/api/campaigns/<int:campaign_id>", methods=["GET"])
 def get_campaign_detail(campaign_id):
-    """Returns single campaign details along with ML priority distribution."""
+    """Returns single campaign details along with real DB performance metrics."""
     db = SessionLocal()
     try:
         campaign = db.query(Campaign).filter_by(id=campaign_id).first()
         if not campaign:
             return jsonify({"status": "error", "message": "Campaign not found"}), 404
 
-        c_dict = campaign.to_dict()
-        c_dict["total_prioritized"] = db.query(Prediction).filter_by(campaign_id=campaign_id).count()
-        c_dict["high_priority_count"] = db.query(Prediction).filter_by(campaign_id=campaign_id, priority="High").count()
-        c_dict["medium_priority_count"] = db.query(Prediction).filter_by(campaign_id=campaign_id, priority="Medium").count()
-        c_dict["low_priority_count"] = db.query(Prediction).filter_by(campaign_id=campaign_id, priority="Low").count()
+        return jsonify({"status": "success", "campaign": compute_campaign_performance(campaign, db)})
+    finally:
+        db.close()
 
-        return jsonify({"status": "success", "campaign": c_dict})
+
+@app.route("/api/campaigns/<int:campaign_id>", methods=["PUT"])
+def api_update_campaign(campaign_id):
+    """Edits an existing campaign's details."""
+    data = request.get_json() or {}
+    db = SessionLocal()
+    try:
+        campaign = update_campaign(campaign_id, data, db)
+        return jsonify({
+            "status": "success",
+            "message": f"Campaign '{campaign.name}' updated successfully.",
+            "campaign": compute_campaign_performance(campaign, db)
+        })
+    except ValueError as e:
+        return jsonify({"status": "error", "message": str(e)}), 400
+    except Exception as e:
+        db.rollback()
+        return jsonify({"status": "error", "message": f"Failed to update campaign: {str(e)}"}), 500
+    finally:
+        db.close()
+
+
+@app.route("/api/campaigns/<int:campaign_id>/status", methods=["POST", "PATCH"])
+def api_change_campaign_status(campaign_id):
+    """Transitions campaign lifecycle status (Created -> Active -> Paused/Completed)."""
+    data = request.get_json() or {}
+    new_status = data.get("status")
+    if not new_status:
+        return jsonify({"status": "error", "message": "New status is required."}), 400
+
+    db = SessionLocal()
+    try:
+        campaign = transition_campaign_status(campaign_id, new_status, db)
+        return jsonify({
+            "status": "success",
+            "message": f"Campaign '{campaign.name}' is now {campaign.status.upper()}.",
+            "campaign": compute_campaign_performance(campaign, db)
+        })
+    except ValueError as e:
+        return jsonify({"status": "error", "message": str(e)}), 400
+    except Exception as e:
+        db.rollback()
+        return jsonify({"status": "error", "message": f"Failed to update campaign status: {str(e)}"}), 500
+    finally:
+        db.close()
+
+
+@app.route("/api/campaigns/<int:campaign_id>/performance", methods=["GET"])
+def api_campaign_performance(campaign_id):
+    """Returns detailed campaign performance and agent-wise breakdown."""
+    db = SessionLocal()
+    try:
+        campaign = db.query(Campaign).filter_by(id=campaign_id).first()
+        if not campaign:
+            return jsonify({"status": "error", "message": "Campaign not found"}), 404
+
+        perf = compute_campaign_performance(campaign, db)
+        agents = db.query(User).filter_by(role="agent").order_by(User.id.asc()).all()
+        agent_breakdown = []
+        for ag in agents:
+            assigned = db.query(Assignment).filter_by(campaign_id=campaign_id, agent_id=ag.id).count()
+            pending = db.query(Assignment).filter(
+                Assignment.campaign_id == campaign_id,
+                Assignment.agent_id == ag.id,
+                Assignment.status.in_(["pending", "in_progress"])
+            ).count()
+            calls = db.query(CallLog).filter_by(campaign_id=campaign_id, agent_id=ag.id).count()
+            subs = db.query(CallLog).filter_by(campaign_id=campaign_id, agent_id=ag.id, call_outcome="Subscribed").count()
+            if assigned > 0 or calls > 0:
+                agent_breakdown.append({
+                    "agent_id": ag.id,
+                    "agent_name": ag.full_name,
+                    "is_active": ag.is_active,
+                    "assigned_customers": assigned,
+                    "pending_calls": pending,
+                    "completed_calls": calls,
+                    "successful_subscriptions": subs,
+                    "conversion_rate": round((subs / calls) * 100, 2) if calls > 0 else 0.0
+                })
+
+        return jsonify({
+            "status": "success",
+            "performance": perf,
+            "agent_breakdown": agent_breakdown
+        })
     finally:
         db.close()
 
@@ -375,11 +465,22 @@ def api_list_customers():
     loan_filter = request.args.get("loan", "").strip()
     poutcome_filter = request.args.get("poutcome", "").strip()
     status_filter = request.args.get("status", "").strip()
+    campaign_filter = request.args.get("campaign_id", type=int)
 
     db = SessionLocal()
     try:
         total_pool = db.query(Customer).count()
         query = db.query(Customer)
+
+        if campaign_filter:
+            from sqlalchemy import select
+            pred_cids = select(Prediction.customer_id).filter_by(campaign_id=campaign_filter)
+            assign_cids = select(Assignment.customer_id).filter_by(campaign_id=campaign_filter)
+            query = query.filter(
+                (Customer.campaign_id == campaign_filter) |
+                (Customer.id.in_(pred_cids)) |
+                (Customer.id.in_(assign_cids))
+            )
 
         if search:
             search_pattern = f"%{search}%"
@@ -450,8 +551,27 @@ def api_list_customers():
 
 @app.route("/api/customers", methods=["POST"])
 def api_create_customer():
-    """Creates a single new customer record after strict validation and duplicate check."""
+    """
+    Creates a single new customer record after strict validation and duplicate check.
+    When campaign_id is provided:
+    - Requires an active campaign.
+    - Associates the customer with that campaign.
+    - Automatically runs the existing XGBoost model to generate probability & priority.
+    - Automatically assigns the customer to an active agent using workload balancing.
+    """
     data = request.get_json(silent=True) or {}
+    raw_campaign_id = data.get("campaign_id")
+    campaign_id = None
+    if raw_campaign_id is not None and str(raw_campaign_id).strip() != "":
+        try:
+            campaign_id = int(raw_campaign_id)
+        except (ValueError, TypeError):
+            return jsonify({
+                "status": "error",
+                "message": "Invalid campaign_id.",
+                "errors": {"campaign_id": "Please select a valid active campaign."}
+            }), 400
+
     cleaned, errors = validate_customer_payload(data)
     if errors:
         return jsonify({
@@ -462,6 +582,22 @@ def api_create_customer():
 
     db = SessionLocal()
     try:
+        campaign_obj = None
+        if campaign_id is not None:
+            campaign_obj = db.query(Campaign).filter_by(id=campaign_id).first()
+            if not campaign_obj:
+                return jsonify({
+                    "status": "error",
+                    "message": f"Selected campaign (ID {campaign_id}) not found.",
+                    "errors": {"campaign_id": "Campaign not found."}
+                }), 400
+            if campaign_obj.status != "active":
+                return jsonify({
+                    "status": "error",
+                    "message": f"Campaign '{campaign_obj.name}' is '{campaign_obj.status}'. Only active campaigns can receive new customers.",
+                    "errors": {"campaign_id": "Selected campaign must be active."}
+                }), 400
+
         dup = find_duplicate_customer(db, cleaned["phone"])
         if dup:
             return jsonify({
@@ -470,15 +606,50 @@ def api_create_customer():
                 "errors": {"phone": "Phone number already exists."}
             }), 409
 
+        if campaign_id is not None:
+            cleaned["campaign_id"] = campaign_id
+
         customer = Customer(**cleaned)
         db.add(customer)
         db.commit()
         db.refresh(customer)
 
+        prediction_dict = None
+        assignment_result = None
+        assignment_record = None
+
+        if campaign_id is not None:
+            _, prediction_dict = score_single_customer_for_campaign(customer, campaign_id, db)
+            db.commit()
+
+            assignment_result = auto_assign_customers_for_campaign(
+                campaign_id=campaign_id,
+                customer_ids=[customer.id],
+                db=db
+            )
+            if assignment_result.get("assignments"):
+                assignment_record = assignment_result["assignments"][0]
+
+        status_map = compute_customer_statuses(db, [customer.id])
+        enriched_cust = enrich_customer_dict(customer, status_map.get(customer.id))
+
+        msg = f"Customer '{customer.name}' added successfully."
+        if prediction_dict:
+            pct = prediction_dict["subscription_percentage"]
+            prio = prediction_dict["priority"]
+            msg = f"Customer '{customer.name}' added & scored: {pct}% ({prio} Priority)"
+            if assignment_record and assignment_record.get("agent_name"):
+                msg += f" — Assigned to {assignment_record['agent_name']}."
+            elif assignment_result and assignment_result.get("note"):
+                msg += " — Awaiting agent assignment."
+
         return jsonify({
             "status": "success",
-            "message": f"Customer '{customer.name}' added successfully.",
-            "customer": enrich_customer_dict(customer)
+            "message": msg,
+            "customer": enriched_cust,
+            "prediction": prediction_dict,
+            "assignment": assignment_record,
+            "assignment_summary": assignment_result
         }), 201
     except Exception as e:
         db.rollback()
@@ -500,34 +671,56 @@ def api_get_customer(customer_id):
         cust_dict = enrich_customer_dict(cust, status_map.get(cust.id))
 
         preds = (
-            db.query(Prediction)
-            .filter_by(customer_id=customer_id)
+            db.query(Prediction, Campaign.name)
+            .outerjoin(Campaign, Prediction.campaign_id == Campaign.id)
+            .filter(Prediction.customer_id == customer_id)
             .order_by(Prediction.created_at.desc())
             .limit(5)
             .all()
         )
+        assigns = (
+            db.query(Assignment, User.full_name, Campaign.name)
+            .join(User, Assignment.agent_id == User.id)
+            .outerjoin(Campaign, Assignment.campaign_id == Campaign.id)
+            .filter(Assignment.customer_id == customer_id)
+            .order_by(Assignment.assigned_at.desc())
+            .limit(5)
+            .all()
+        )
         calls = (
-            db.query(CallLog, User)
+            db.query(CallLog, User, Campaign.name)
             .join(User, CallLog.agent_id == User.id)
+            .outerjoin(Campaign, CallLog.campaign_id == Campaign.id)
             .filter(CallLog.customer_id == customer_id)
             .order_by(CallLog.called_at.desc())
             .limit(10)
             .all()
         )
         followups = (
-            db.query(FollowUp)
-            .filter_by(customer_id=customer_id)
+            db.query(FollowUp, Campaign.name)
+            .outerjoin(Campaign, FollowUp.campaign_id == Campaign.id)
+            .filter(FollowUp.customer_id == customer_id)
             .order_by(FollowUp.scheduled_date.desc())
             .limit(10)
             .all()
         )
 
-        cust_dict["predictions"] = [p.to_dict() for p in preds]
-        cust_dict["recent_calls"] = [
-            {**log.to_dict(), "agent_name": agent.full_name}
-            for log, agent in calls
+        cust_dict["predictions"] = [
+            {**p.to_dict(), "campaign_name": camp_name}
+            for p, camp_name in preds
         ]
-        cust_dict["followups"] = [f.to_dict() for f in followups]
+        cust_dict["assignments"] = [
+            {**a.to_dict(), "agent_name": agent_name, "campaign_name": camp_name}
+            for a, agent_name, camp_name in assigns
+        ]
+        cust_dict["recent_calls"] = [
+            {**log.to_dict(), "agent_name": agent.full_name, "campaign_name": camp_name}
+            for log, agent, camp_name in calls
+        ]
+        cust_dict["followups"] = [
+            {**f.to_dict(), "campaign_name": camp_name}
+            for f, camp_name in followups
+        ]
 
         return jsonify({"status": "success", "customer": cust_dict})
     finally:
@@ -633,7 +826,10 @@ def api_download_customer_template():
 
 @app.route("/api/customers/import", methods=["POST"])
 def api_import_customers_csv():
-    """Handles bulk CSV upload, validation, duplicate detection, and transactional import."""
+    """
+    Handles bulk CSV upload, validation, duplicate detection, transactional import,
+    and automatic batch ML prediction + balanced agent assignment when campaign_id is provided.
+    """
     if "file" not in request.files:
         return jsonify({"status": "error", "message": "No CSV file uploaded under 'file' field."}), 400
 
@@ -641,16 +837,36 @@ def api_import_customers_csv():
     filename = uploaded.filename or ""
     file_bytes = uploaded.read()
 
+    raw_camp_id = request.form.get("campaign_id") or request.args.get("campaign_id")
+    campaign_id = None
+    if raw_camp_id is not None and str(raw_camp_id).strip() != "":
+        try:
+            campaign_id = int(raw_camp_id)
+        except (ValueError, TypeError):
+            return jsonify({"status": "error", "message": "Invalid campaign_id."}), 400
+
     db = SessionLocal()
     try:
-        report = process_csv_import(file_bytes=file_bytes, filename=filename, db=db)
+        report = process_csv_import(
+            file_bytes=file_bytes,
+            filename=filename,
+            db=db,
+            campaign_id=campaign_id
+        )
+        msg = (
+            f"CSV processed: {report['imported_count']} imported, "
+            f"{report['duplicates_skipped']} duplicates skipped, "
+            f"{report['invalid_rows_count']} invalid"
+        )
+        if campaign_id is not None:
+            assigned_cnt = (report.get("assignment_summary") or {}).get("total_assignments_created", 0)
+            msg += f", {report['predicted_count']} predicted, {assigned_cnt} assigned."
+        else:
+            msg += "."
+
         return jsonify({
             "status": "success",
-            "message": (
-                f"CSV processed: {report['imported_count']} imported, "
-                f"{report['duplicates_skipped']} duplicates skipped, "
-                f"{report['invalid_rows_count']} invalid."
-            ),
+            "message": msg,
             "import_report": report
         }), 200
     except ValueError as e:
@@ -687,6 +903,43 @@ def api_download_rejected_csv(import_id):
             "Content-Disposition": f"attachment; filename=campaigniq_rejected_rows_{import_id[:8]}.csv"
         }
     )
+
+
+@app.route("/api/customers/score-and-assign-unassigned", methods=["POST"])
+def api_score_and_assign_unassigned():
+    """
+    Passes any unassigned customers through the XGBoost ML model to generate
+    their subscription probability percentage and priority, then assigns them
+    to active agents via workload balancing.
+    """
+    data = request.get_json(silent=True) or {}
+    raw_camp_id = data.get("campaign_id")
+    campaign_id = None
+    if raw_camp_id is not None and str(raw_camp_id).strip() != "":
+        try:
+            campaign_id = int(raw_camp_id)
+        except (ValueError, TypeError):
+            return jsonify({"status": "error", "message": "Invalid campaign_id."}), 400
+
+    db = SessionLocal()
+    try:
+        res = score_and_assign_unassigned_customers(db=db, campaign_id=campaign_id)
+        msg = (
+            f"Processed {res['customers_found']} unassigned customer(s) in '{res['campaign_name']}': "
+            f"{res['predictions_created']} scored by ML, {res['total_assignments_created']} assigned to agents."
+        )
+        return jsonify({
+            "status": "success",
+            "message": msg,
+            "data": res
+        }), 200
+    except ValueError as e:
+        return jsonify({"status": "error", "message": str(e)}), 400
+    except Exception as e:
+        db.rollback()
+        return jsonify({"status": "error", "message": f"Failed to score and assign unassigned customers: {str(e)}"}), 500
+    finally:
+        db.close()
 
 
 @app.route("/api/predict/single", methods=["POST"])
@@ -765,18 +1018,63 @@ def logout():
 
 @app.route("/api/agents", methods=["GET"])
 def list_agents():
-    """Lists calling agents with live workload metrics."""
+    """Lists calling agents with live workload, capacity, and performance metrics."""
     db = SessionLocal()
     try:
-        agents = db.query(User).filter_by(role="agent").all()
+        agents = db.query(User).filter_by(role="agent").order_by(User.id.asc()).all()
         results = []
         for agent in agents:
             a_dict = agent.to_dict()
-            a_dict["pending_load"] = db.query(Assignment).filter_by(agent_id=agent.id, status="pending").count()
-            a_dict["calls_completed"] = db.query(CallLog).filter_by(agent_id=agent.id).count()
-            a_dict["subscriptions"] = db.query(CallLog).filter_by(agent_id=agent.id, call_outcome="Subscribed").count()
+            pending_load = db.query(Assignment).filter_by(agent_id=agent.id, status="pending").count()
+            in_progress_load = db.query(Assignment).filter_by(agent_id=agent.id, status="in_progress").count()
+            active_workload = pending_load + in_progress_load
+            max_cap = agent.max_capacity if (agent.max_capacity and agent.max_capacity > 0) else 50
+            calls_completed = db.query(CallLog).filter_by(agent_id=agent.id).count()
+            subscriptions = db.query(CallLog).filter_by(agent_id=agent.id, call_outcome="Subscribed").count()
+
+            a_dict["pending_load"] = pending_load
+            a_dict["in_progress_load"] = in_progress_load
+            a_dict["active_workload"] = active_workload
+            a_dict["max_capacity"] = max_cap
+            a_dict["available_capacity"] = max(0, max_cap - active_workload) if agent.is_active else 0
+            a_dict["total_assigned"] = db.query(Assignment).filter_by(agent_id=agent.id).count()
+            a_dict["calls_completed"] = calls_completed
+            a_dict["subscriptions"] = subscriptions
+            a_dict["conversion_rate"] = round((subscriptions / calls_completed) * 100, 2) if calls_completed > 0 else 0.0
             results.append(a_dict)
         return jsonify({"status": "success", "agents": results})
+    finally:
+        db.close()
+
+
+@app.route("/api/agents/<int:agent_id>", methods=["PUT", "PATCH"])
+def update_agent_settings(agent_id):
+    """Updates an agent's active status or workload capacity."""
+    data = request.get_json() or {}
+    db = SessionLocal()
+    try:
+        agent = db.query(User).filter_by(id=agent_id, role="agent").first()
+        if not agent:
+            return jsonify({"status": "error", "message": "Agent not found."}), 404
+
+        if "is_active" in data:
+            agent.is_active = bool(data["is_active"])
+        if "max_capacity" in data and data["max_capacity"] is not None:
+            try:
+                cap = int(data["max_capacity"])
+                if cap < 1 or cap > 1000:
+                    raise ValueError()
+                agent.max_capacity = cap
+            except (ValueError, TypeError):
+                return jsonify({"status": "error", "message": "max_capacity must be between 1 and 1000."}), 400
+
+        db.commit()
+        db.refresh(agent)
+        return jsonify({
+            "status": "success",
+            "message": f"Agent '{agent.full_name}' updated.",
+            "agent": agent.to_dict()
+        })
     finally:
         db.close()
 
@@ -832,9 +1130,16 @@ def distribute_assignments():
             agent_ids=agent_ids,
             max_per_agent=max_per_agent
         )
+        preds_cnt = result.get("predictions_created", 0)
+        assigned_cnt = result.get("total_assignments_created", 0)
+        msg = (
+            f"Scored {preds_cnt} unpredicted customer(s) via ML and assigned {assigned_cnt} customer(s) to agents."
+            if preds_cnt > 0
+            else f"Workload distributed: {assigned_cnt} customer(s) assigned to agents."
+        )
         return jsonify({
             "status": "success",
-            "message": "Workload distributed successfully.",
+            "message": msg,
             "data": result
         })
     except ValueError as e:
@@ -847,7 +1152,7 @@ def distribute_assignments():
 
 @app.route("/api/assignments", methods=["GET"])
 def list_assignments():
-    """Lists assignments with optional campaign_id and agent_id filters."""
+    """Lists assignments with campaign context, summary counts, and agent workload."""
     campaign_id = request.args.get("campaign_id", type=int)
     agent_id = request.args.get("agent_id", type=int)
     status_filter = request.args.get("status")
@@ -855,9 +1160,10 @@ def list_assignments():
     db = SessionLocal()
     try:
         query = (
-            db.query(Assignment, Customer, User)
+            db.query(Assignment, Customer, User, Campaign)
             .join(Customer, Assignment.customer_id == Customer.id)
             .join(User, Assignment.agent_id == User.id)
+            .join(Campaign, Assignment.campaign_id == Campaign.id)
         )
         if campaign_id:
             query = query.filter(Assignment.campaign_id == campaign_id)
@@ -866,15 +1172,96 @@ def list_assignments():
         if status_filter:
             query = query.filter(Assignment.status == status_filter)
 
-        records = query.all()
+        records = query.order_by(Assignment.assigned_at.desc(), Assignment.id.desc()).all()
         results = []
-        for assign, cust, agent in records:
+        for assign, cust, agent, camp in records:
             item = assign.to_dict()
             item["customer_name"] = cust.name
             item["customer_phone"] = cust.phone
             item["agent_name"] = agent.full_name
+            item["campaign_name"] = camp.name
+            item["campaign_product"] = camp.product or "Term Deposit"
             results.append(item)
-        return jsonify({"status": "success", "count": len(results), "assignments": results})
+
+        # Compute summary and agent workload
+        if campaign_id:
+            total_preds = db.query(Prediction).filter_by(campaign_id=campaign_id).count()
+            total_assigned_camp = db.query(Assignment).filter_by(campaign_id=campaign_id).count()
+            awaiting = max(0, total_preds - total_assigned_camp)
+        else:
+            from sqlalchemy import func
+            total_pred_custs = db.query(func.count(func.distinct(Prediction.customer_id))).scalar() or 0
+            total_assign_custs = db.query(func.count(func.distinct(Assignment.customer_id))).scalar() or 0
+            awaiting = max(0, total_pred_custs - total_assign_custs)
+
+        pending_cnt = sum(1 for r in results if r["status"] == "pending")
+        in_prog_cnt = sum(1 for r in results if r["status"] == "in_progress")
+        completed_cnt = sum(1 for r in results if r["status"] == "completed")
+
+        workloads = _get_agent_workloads(db, include_inactive=True)
+        agent_workload = []
+        for w in workloads:
+            aid = w["agent_id"]
+            camp_cnt = (
+                db.query(Assignment).filter_by(campaign_id=campaign_id, agent_id=aid).count()
+                if campaign_id else w["pending_load"] + w["in_progress_load"] + w["completed_load"]
+            )
+            agent_workload.append({
+                "agent_id": aid,
+                "agent_name": w["agent_name"],
+                "username": w["username"],
+                "is_active": w["is_active"],
+                "active_workload": w["active_workload"],
+                "pending_load": w["pending_load"],
+                "in_progress_load": w["in_progress_load"],
+                "completed_load": w["completed_load"],
+                "campaign_assigned": camp_cnt,
+                "max_capacity": w["max_capacity"],
+                "remaining_capacity": w["remaining_capacity"],
+            })
+
+        return jsonify({
+            "status": "success",
+            "count": len(results),
+            "summary": {
+                "total_assigned": len(results),
+                "pending": pending_cnt,
+                "in_progress": in_prog_cnt,
+                "completed": completed_cnt,
+                "awaiting_assignment": awaiting
+            },
+            "agent_workload": agent_workload,
+            "assignments": results
+        })
+    finally:
+        db.close()
+
+
+@app.route("/api/assignments/<int:assignment_id>/reassign", methods=["POST", "PUT", "PATCH"])
+def api_reassign_assignment(assignment_id):
+    """Allows the Team Leader to manually reassign a customer assignment to another active agent."""
+    data = request.get_json() or {}
+    new_agent_id = data.get("agent_id")
+    if not new_agent_id:
+        return jsonify({"status": "error", "message": "agent_id is required."}), 400
+
+    db = SessionLocal()
+    try:
+        updated = reassign_customer_assignment(
+            assignment_id=assignment_id,
+            new_agent_id=int(new_agent_id),
+            db=db
+        )
+        return jsonify({
+            "status": "success",
+            "message": f"Customer reassigned to {updated['agent_name']} successfully.",
+            "assignment": updated
+        })
+    except ValueError as e:
+        return jsonify({"status": "error", "message": str(e)}), 400
+    except Exception as e:
+        db.rollback()
+        return jsonify({"status": "error", "message": f"Reassignment failed: {str(e)}"}), 500
     finally:
         db.close()
 
@@ -888,13 +1275,19 @@ def agent_calling_queue():
     """Returns the logged-in agent's calling queue sorted by priority."""
     agent_id = request.args.get("agent_id", type=int) or session.get("user_id")
     status_filter = request.args.get("status", "pending")
+    campaign_id = request.args.get("campaign_id", type=int)
 
     if not agent_id:
         return jsonify({"status": "error", "message": "agent_id is required."}), 400
 
     db = SessionLocal()
     try:
-        queue = get_agent_calling_queue(agent_id=agent_id, db=db, status_filter=status_filter)
+        queue = get_agent_calling_queue(
+            agent_id=agent_id,
+            db=db,
+            status_filter=status_filter,
+            campaign_id=campaign_id
+        )
         return jsonify({"status": "success", "agent_id": agent_id, "count": len(queue), "queue": queue})
     finally:
         db.close()
@@ -974,23 +1367,26 @@ def log_call_outcome():
         db.add(log_entry)
         db.flush()
 
-        # Resolve any prior pending follow-ups for this customer
-        prior_followups = (
-            db.query(FollowUp)
-            .filter_by(customer_id=customer_id, status="pending")
-            .all()
-        )
-        for pfu in prior_followups:
+        # Resolve prior pending follow-ups for this customer (scoped by campaign if provided)
+        prior_fu_q = db.query(FollowUp).filter_by(customer_id=customer_id, status="pending")
+        if campaign_id:
+            prior_fu_q = prior_fu_q.filter_by(campaign_id=campaign_id)
+        for pfu in prior_fu_q.all():
             pfu.status = "completed"
             pfu.resolved_at = utc_now()
 
-        # Update assignment status for this customer across campaigns
-        customer_assignments = (
+        # Update assignment status scoped strictly to this campaign (or explicit assignment_id)
+        assign_q = (
             db.query(Assignment)
             .filter_by(customer_id=customer_id)
             .filter(Assignment.status != "completed")
-            .all()
         )
+        if campaign_id:
+            assign_q = assign_q.filter(Assignment.campaign_id == campaign_id)
+        elif assignment_id:
+            assign_q = assign_q.filter(Assignment.id == assignment_id)
+
+        customer_assignments = assign_q.all()
         for ca in customer_assignments:
             if call_outcome == "Follow-up Required":
                 if ca.agent_id == agent_id:
@@ -1057,16 +1453,17 @@ def log_call_outcome():
 
 @app.route("/api/calls", methods=["GET"])
 def list_calls():
-    """Lists call history with customer details."""
+    """Lists call history with customer and campaign details."""
     agent_id = request.args.get("agent_id", type=int)
     campaign_id = request.args.get("campaign_id", type=int)
 
     db = SessionLocal()
     try:
         query = (
-            db.query(CallLog, Customer, User)
+            db.query(CallLog, Customer, User, Campaign.name)
             .join(Customer, CallLog.customer_id == Customer.id)
             .join(User, CallLog.agent_id == User.id)
+            .outerjoin(Campaign, CallLog.campaign_id == Campaign.id)
         )
         if agent_id:
             query = query.filter(CallLog.agent_id == agent_id)
@@ -1075,11 +1472,12 @@ def list_calls():
 
         records = query.order_by(CallLog.called_at.desc()).limit(100).all()
         results = []
-        for log, cust, agent in records:
+        for log, cust, agent, camp_name in records:
             item = log.to_dict()
             item["customer_name"] = cust.name
             item["customer_phone"] = cust.phone
             item["agent_name"] = agent.full_name
+            item["campaign_name"] = camp_name
             results.append(item)
         return jsonify({"status": "success", "count": len(results), "calls": results})
     finally:
@@ -1094,29 +1492,34 @@ def list_calls():
 def list_followups():
     """Lists pending and overdue follow-ups."""
     agent_id = request.args.get("agent_id", type=int)
+    campaign_id = request.args.get("campaign_id", type=int)
     status_filter = request.args.get("status")
 
     db = SessionLocal()
     try:
-        query = db.query(FollowUp, Customer, User).join(
-            Customer, FollowUp.customer_id == Customer.id
-        ).join(
-            User, FollowUp.agent_id == User.id
+        query = (
+            db.query(FollowUp, Customer, User, Campaign.name)
+            .join(Customer, FollowUp.customer_id == Customer.id)
+            .join(User, FollowUp.agent_id == User.id)
+            .outerjoin(Campaign, FollowUp.campaign_id == Campaign.id)
         )
 
         if agent_id:
             query = query.filter(FollowUp.agent_id == agent_id)
+        if campaign_id:
+            query = query.filter(FollowUp.campaign_id == campaign_id)
         if status_filter:
             query = query.filter(FollowUp.status == status_filter)
 
         records = query.order_by(FollowUp.scheduled_date.asc()).all()
         now = utc_now()
         results = []
-        for fu, cust, agent in records:
+        for fu, cust, agent, camp_name in records:
             item = fu.to_dict()
             item["customer_name"] = cust.name
             item["customer_phone"] = cust.phone
             item["agent_name"] = agent.full_name
+            item["campaign_name"] = camp_name
             item["is_overdue"] = (fu.status == "pending" and fu.scheduled_date < now)
             results.append(item)
         return jsonify({"status": "success", "count": len(results), "followups": results})

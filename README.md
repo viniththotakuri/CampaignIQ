@@ -11,7 +11,7 @@ graph TD
     UI[Frontend: Modern Light Banking SaaS] -->|REST APIs / CORS| Flask[Flask Backend API Server]
     Flask -->|SQLAlchemy ORM| DB[(SQLite Relational DB: campaigniq.db)]
     Flask -->|Feature Extraction & Missingness Routing| ML[ML Intelligence Engine]
-    ML -->|Inference Pipelines| Models[Friend's Trained XGBoost Models & Preprocessors]
+    ML -->|Inference Pipelines| Models[Trained XGBoost Models & Preprocessors]
     Models -->|Propensity Probabilities| ML
     ML -->|Prioritized Calling Queues| DB
     DB -->|Real-time KPIs & Queue Records| UI

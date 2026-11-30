@@ -1,7 +1,7 @@
 """
 Relational Database Models for CampaignIQ
 PS-8 Banking Call Center Intelligence System
-
+ 
 Entities:
 1. User (Team Leader & Calling Agent)
 2. Customer (UCI Bank Marketing features & contact metadata)
@@ -12,9 +12,9 @@ Entities:
 7. FollowUp (Scheduled follow-ups and resolution status)
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, date, timezone
 from sqlalchemy import (
-    Column, Integer, String, Float, Text, Boolean, DateTime,
+    Column, Integer, String, Float, Text, Boolean, DateTime, Date,
     ForeignKey, UniqueConstraint, Index
 )
 from sqlalchemy.orm import relationship
@@ -38,6 +38,7 @@ class User(Base):
     role = Column(String(20), nullable=False, default="agent")  # 'leader' or 'agent'
     email = Column(String(120), unique=True, nullable=True)
     is_active = Column(Boolean, default=True, nullable=False)
+    max_capacity = Column(Integer, default=50, nullable=False)
     created_at = Column(DateTime, default=utc_now, nullable=False)
 
     # Relationships
@@ -60,6 +61,7 @@ class User(Base):
             "role": self.role,
             "email": self.email,
             "is_active": self.is_active,
+            "max_capacity": self.max_capacity if self.max_capacity is not None else 50,
             "created_at": self.created_at.isoformat() if self.created_at else None
         }
 
@@ -96,9 +98,13 @@ class Customer(Base):
     euribor3m = Column(Float, nullable=True)
     nr_employed = Column(Float, nullable=True)
 
+    # Campaign association (nullable for legacy/global pool customers)
+    campaign_id = Column(Integer, ForeignKey("campaigns.id"), nullable=True, index=True)
+
     created_at = Column(DateTime, default=utc_now, nullable=False)
 
     # Relationships
+    source_campaign = relationship("Campaign", foreign_keys=[campaign_id])
     predictions = relationship("Prediction", back_populates="customer", cascade="all, delete-orphan")
     assignments = relationship("Assignment", back_populates="customer", cascade="all, delete-orphan")
     call_logs = relationship("CallLog", back_populates="customer")
@@ -128,6 +134,7 @@ class Customer(Base):
             "cons_conf_idx": self.cons_conf_idx,
             "euribor3m": self.euribor3m,
             "nr_employed": self.nr_employed,
+            "campaign_id": self.campaign_id,
             "created_at": self.created_at.isoformat() if self.created_at else None
         }
 
@@ -137,9 +144,12 @@ class Campaign(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     name = Column(String(120), nullable=False)
+    product = Column(String(100), nullable=True, default="Term Deposit")
     description = Column(Text, nullable=True)
     target_calls = Column(Integer, nullable=False, default=100)
-    status = Column(String(20), nullable=False, default="draft")  # 'draft', 'active', 'paused', 'completed'
+    start_date = Column(Date, nullable=True)
+    end_date = Column(Date, nullable=True)
+    status = Column(String(20), nullable=False, default="created")  # 'created', 'draft', 'active', 'paused', 'completed'
     created_by = Column(Integer, ForeignKey("users.id"), nullable=False)
     created_at = Column(DateTime, default=utc_now, nullable=False)
     updated_at = Column(DateTime, default=utc_now, onupdate=utc_now, nullable=False)
@@ -154,8 +164,11 @@ class Campaign(Base):
         return {
             "id": self.id,
             "name": self.name,
+            "product": self.product or "Term Deposit",
             "description": self.description,
             "target_calls": self.target_calls,
+            "start_date": self.start_date.isoformat() if isinstance(self.start_date, (date, datetime)) else self.start_date,
+            "end_date": self.end_date.isoformat() if isinstance(self.end_date, (date, datetime)) else self.end_date,
             "status": self.status,
             "created_by": self.created_by,
             "created_at": self.created_at.isoformat() if self.created_at else None,

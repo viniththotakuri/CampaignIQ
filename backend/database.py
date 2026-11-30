@@ -5,7 +5,7 @@ PS-8 Banking Call Center Intelligence System
 
 import os
 from pathlib import Path
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import declarative_base, sessionmaker, scoped_session
 
 # Directory paths
@@ -40,11 +40,45 @@ def get_db():
         db.close()
 
 
+def _apply_safe_migrations():
+    """
+    Non-destructive schema migration for existing SQLite databases.
+    Adds new nullable/defaulted columns only if missing; never drops or resets data.
+    """
+    migrations = {
+        "users": [
+            ("max_capacity", "INTEGER NOT NULL DEFAULT 50"),
+        ],
+        "customers": [
+            ("campaign_id", "INTEGER REFERENCES campaigns(id)"),
+        ],
+        "campaigns": [
+            ("product", "VARCHAR(100) DEFAULT 'Term Deposit'"),
+            ("start_date", "DATE"),
+            ("end_date", "DATE"),
+        ],
+    }
+
+    with engine.begin() as conn:
+        for table_name, columns in migrations.items():
+            existing_cols = {
+                row[1]
+                for row in conn.execute(text(f'PRAGMA table_info("{table_name}")')).fetchall()
+            }
+            for col_name, col_def in columns:
+                if col_name not in existing_cols:
+                    conn.execute(text(f'ALTER TABLE "{table_name}" ADD COLUMN {col_name} {col_def}'))
+
+        # Ensure index on customers.campaign_id if missing
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_customers_campaign_id ON customers (campaign_id)"))
+
+
 def init_db():
     """
     Initializes all database tables registered with Base metadata.
-    Safe to call repeatedly; will not overwrite existing tables.
+    Safe to call repeatedly; will not overwrite existing tables or records.
     """
     import models  # noqa: F401
     Base.metadata.create_all(bind=engine)
+    _apply_safe_migrations()
     print("Database tables initialized successfully at:", DB_PATH)

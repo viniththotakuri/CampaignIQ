@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func, desc, select
 
 from models import User, Customer, Campaign, Prediction, Assignment, CallLog, FollowUp, utc_now
+from campaign_service import compute_campaign_performance
 
 
 def get_team_leader_analytics(db: Session, campaign_id: int = None) -> Dict[str, Any]:
@@ -44,7 +45,16 @@ def get_team_leader_analytics(db: Session, campaign_id: int = None) -> Dict[str,
     active_campaigns = db.query(Campaign).filter(Campaign.status == "active").count()
     total_campaigns = db.query(Campaign).count()
 
-    total_customers = customers_scored if campaign_id else total_pool
+    if campaign_id and campaign_obj:
+        camp_perf_single = compute_campaign_performance(campaign_obj, db)
+        total_customers = camp_perf_single["total_customers"]
+        assigned_distinct = camp_perf_single["assigned_customers"]
+        unassigned_customers = max(0, total_customers - assigned_distinct)
+    else:
+        total_customers = total_pool
+        assigned_distinct = db.query(func.count(func.distinct(Assignment.customer_id))).scalar() or 0
+        unassigned_customers = max(0, total_pool - assigned_distinct)
+
     total_assigned = assign_query.count()
     calls_completed = call_query.count()
     pending_calls = assign_query.filter(Assignment.status == "pending").count()
@@ -101,8 +111,8 @@ def get_team_leader_analytics(db: Session, campaign_id: int = None) -> Dict[str,
         count = call_query.filter(CallLog.call_outcome == outcome).count()
         outcome_counts[outcome] = count
 
-    # 4. Agent Performance Table (strictly filtered by campaign when specified)
-    agents = db.query(User).filter_by(role="agent", is_active=True).all()
+    # 4. Agent Performance & Workload Table (strictly filtered by campaign when specified)
+    agents = db.query(User).filter_by(role="agent").order_by(User.id.asc()).all()
     agent_performance = []
     for agent in agents:
         agent_assign_q = db.query(Assignment).filter_by(agent_id=agent.id)
@@ -114,16 +124,29 @@ def get_team_leader_analytics(db: Session, campaign_id: int = None) -> Dict[str,
         agent_assigned = agent_assign_q.count()
         agent_calls = agent_call_q.count()
         agent_pending = agent_assign_q.filter(Assignment.status == "pending").count()
+        agent_in_prog = agent_assign_q.filter(Assignment.status == "in_progress").count()
         agent_subs = agent_call_q.filter(CallLog.call_outcome == "Subscribed").count()
         agent_conv = round((agent_subs / agent_calls) * 100, 2) if agent_calls > 0 else 0.0
+
+        global_active_load = (
+            db.query(Assignment)
+            .filter(Assignment.agent_id == agent.id, Assignment.status.in_(["pending", "in_progress"]))
+            .count()
+        )
+        max_cap = agent.max_capacity if (agent.max_capacity and agent.max_capacity > 0) else 50
 
         agent_performance.append({
             "agent_id": agent.id,
             "agent_name": agent.full_name,
             "username": agent.username,
+            "is_active": agent.is_active,
+            "max_capacity": max_cap,
+            "active_workload": global_active_load,
+            "available_capacity": max(0, max_cap - global_active_load) if agent.is_active else 0,
             "total_assigned": agent_assigned,
             "calls_completed": agent_calls,
             "pending_queue": agent_pending,
+            "in_progress_queue": agent_in_prog,
             "successful_subscriptions": agent_subs,
             "conversion_rate": agent_conv
         })
@@ -158,7 +181,7 @@ def get_team_leader_analytics(db: Session, campaign_id: int = None) -> Dict[str,
         })
 
     for a in agent_performance:
-        if a["pending_queue"] > 15:
+        if a["is_active"] and a["pending_queue"] > 15:
             needs_attention.append({
                 "type": "workload_imbalance",
                 "severity": "warning",
@@ -167,37 +190,40 @@ def get_team_leader_analytics(db: Session, campaign_id: int = None) -> Dict[str,
             })
 
     # 6. Campaign Performance & Recent Campaign Activities
-    campaigns_list = db.query(Campaign).order_by(desc(Campaign.updated_at), desc(Campaign.id)).limit(6).all()
-    campaign_performance = []
-    for c in campaigns_list:
-        c_calls = db.query(CallLog).filter_by(campaign_id=c.id).count()
-        c_subs = db.query(CallLog).filter_by(campaign_id=c.id, call_outcome="Subscribed").count()
-        c_prioritized = db.query(Prediction).filter_by(campaign_id=c.id).count()
-        c_high = db.query(Prediction).filter_by(campaign_id=c.id, priority="High").count()
-        campaign_performance.append({
-            "id": c.id,
-            "name": c.name,
-            "status": c.status,
-            "target_calls": c.target_calls,
-            "calls_completed": c_calls,
-            "subscriptions": c_subs,
-            "total_prioritized": c_prioritized,
-            "high_priority_count": c_high,
-            "target_progress": round((c_calls / c.target_calls) * 100, 1) if c.target_calls > 0 else 0.0,
-            "updated_at": c.updated_at.isoformat() if c.updated_at else None
-        })
+    if campaign_id and campaign_obj:
+        campaigns_list = [campaign_obj]
+    else:
+        campaigns_list = db.query(Campaign).order_by(desc(Campaign.updated_at), desc(Campaign.id)).all()
+
+    campaign_performance = [compute_campaign_performance(c, db) for c in campaigns_list]
+    if not campaign_id:
+        # Prioritize campaigns with actual calling/subscription activity, then active/recent campaigns
+        campaign_performance.sort(
+            key=lambda c: (
+                1 if c["completed_calls"] > 0 else 0,
+                c["completed_calls"],
+                c["successful_subscriptions"],
+                c["assigned_customers"],
+                1 if c["status"] == "active" else 0,
+                c["updated_at"] or "",
+                c["id"],
+            ),
+            reverse=True,
+        )
+        campaign_performance = campaign_performance[:10]
 
     # 7. Recent Call Activities
     recent_call_rows = (
         call_query.join(Customer, CallLog.customer_id == Customer.id)
         .join(User, CallLog.agent_id == User.id)
-        .with_entities(CallLog, Customer, User)
+        .outerjoin(Campaign, CallLog.campaign_id == Campaign.id)
+        .with_entities(CallLog, Customer, User, Campaign.name)
         .order_by(desc(CallLog.called_at), desc(CallLog.id))
         .limit(5)
         .all()
     )
     recent_calls = []
-    for log, cust, agent in recent_call_rows:
+    for log, cust, agent, camp_name in recent_call_rows:
         recent_calls.append({
             "id": log.id,
             "customer_id": cust.id,
@@ -205,23 +231,27 @@ def get_team_leader_analytics(db: Session, campaign_id: int = None) -> Dict[str,
             "customer_phone": cust.phone,
             "agent_id": agent.id,
             "agent_name": agent.full_name,
+            "campaign_id": log.campaign_id,
+            "campaign_name": camp_name,
             "call_outcome": log.call_outcome,
             "duration_seconds": log.duration_seconds,
             "remarks": log.remarks,
             "called_at": log.called_at.isoformat() if log.called_at else None
         })
 
-    # 8. Customer Summary Card Data
-    prioritized_distinct = db.query(func.count(func.distinct(Prediction.customer_id))).scalar() or 0
-    assigned_distinct = db.query(func.count(func.distinct(Assignment.customer_id))).scalar() or 0
-    week_ago = now - timedelta(days=7)
-    recent_customers_count = db.query(Customer).filter(Customer.created_at >= week_ago).count()
+    # 8. Customer Summary Card Data (scoped by campaign if filtered)
+    if campaign_id:
+        prioritized_distinct = db.query(func.count(func.distinct(Prediction.customer_id))).filter(Prediction.campaign_id == campaign_id).scalar() or 0
+        recent_customers_count = db.query(Customer).filter(Customer.campaign_id == campaign_id, Customer.created_at >= (now - timedelta(days=7))).count()
+    else:
+        prioritized_distinct = db.query(func.count(func.distinct(Prediction.customer_id))).scalar() or 0
+        recent_customers_count = db.query(Customer).filter(Customer.created_at >= (now - timedelta(days=7))).count()
 
     customer_summary = {
-        "total_customers": total_pool,
+        "total_customers": total_customers,
         "prioritized_customers": prioritized_distinct,
         "assigned_customers": assigned_distinct,
-        "unassigned_customers": max(0, total_pool - assigned_distinct),
+        "unassigned_customers": unassigned_customers,
         "new_customers_7d": recent_customers_count
     }
 
@@ -229,10 +259,13 @@ def get_team_leader_analytics(db: Session, campaign_id: int = None) -> Dict[str,
         "kpis": {
             "total_customers": total_customers,
             "customers_scored": customers_scored,
+            "total_predictions": customers_scored,
             "total_pool": total_pool,
             "active_campaigns": active_campaigns,
             "total_campaigns": total_campaigns,
             "total_assigned": total_assigned,
+            "assigned_customers": assigned_distinct,
+            "unassigned_customers": unassigned_customers,
             "calls_completed": calls_completed,
             "target_calls": target_calls,
             "target_progress": target_progress,
@@ -243,11 +276,15 @@ def get_team_leader_analytics(db: Session, campaign_id: int = None) -> Dict[str,
             "pending_followups": pending_followups,
             "overdue_followups": overdue_followups,
             "high_priority_leads": high_priority_leads,
+            "high_priority_customers": priority_distribution["High"],
+            "medium_priority_customers": priority_distribution["Medium"],
+            "low_priority_customers": priority_distribution["Low"],
             "high_priority_remaining": high_priority_remaining
         },
         "priority_distribution": priority_distribution,
         "outcome_distribution": outcome_counts,
         "agent_performance": agent_performance,
+        "agent_workload": agent_performance,
         "campaign_performance": campaign_performance,
         "recent_calls": recent_calls,
         "customer_summary": customer_summary,
@@ -283,8 +320,9 @@ def get_agent_personal_analytics(agent_id: int, db: Session) -> Dict[str, Any]:
 
     # Recent call logs
     recent_logs = (
-        db.query(CallLog, Customer)
+        db.query(CallLog, Customer, Campaign.name)
         .join(Customer, CallLog.customer_id == Customer.id)
+        .outerjoin(Campaign, CallLog.campaign_id == Campaign.id)
         .filter(CallLog.agent_id == agent_id)
         .order_by(desc(CallLog.called_at))
         .limit(10)
@@ -292,12 +330,14 @@ def get_agent_personal_analytics(agent_id: int, db: Session) -> Dict[str, Any]:
     )
 
     history = []
-    for log, cust in recent_logs:
+    for log, cust, camp_name in recent_logs:
         history.append({
             "call_id": log.id,
             "customer_id": cust.id,
             "customer_name": cust.name,
             "customer_phone": cust.phone,
+            "campaign_id": log.campaign_id,
+            "campaign_name": camp_name,
             "call_outcome": log.call_outcome,
             "duration_seconds": log.duration_seconds,
             "remarks": log.remarks,

@@ -23,11 +23,16 @@ const state = {
   customerPoolPageSize: 10,
   customerFilters: {
     search: "",
+    campaign_id: "",
     job: "",
     education: "",
     housing: "",
     status: ""
   },
+  assignmentsCampaignId: "",
+  agentQueueCampaignId: "",
+  agentQueueStatusFilter: "all",
+  agentDetailCustomer: null,
   activeAgentTab: "team",
   selectedCsvFile: null,
   lastImportId: null,
@@ -296,6 +301,27 @@ async function syncCampaignDropdowns() {
       prioSelect.innerHTML = campaigns.map(c => `<option value="${c.id}" ${c.id === state.activeCampaignId ? "selected" : ""}>${escapeHtml(c.name)} (${c.total_prioritized} scored)</option>`).join("");
     }
 
+    const custCampFilter = document.getElementById("filterCustCampaign");
+    if (custCampFilter) {
+      const cur = state.customerFilters.campaign_id || "";
+      custCampFilter.innerHTML = `<option value="">All Campaigns</option>` +
+        campaigns.map(c => `<option value="${c.id}" ${String(c.id) === String(cur) ? "selected" : ""}>${escapeHtml(c.name)}</option>`).join("");
+    }
+
+    const assignCampFilter = document.getElementById("assignmentsCampaignFilter");
+    if (assignCampFilter) {
+      const cur = state.assignmentsCampaignId || "";
+      assignCampFilter.innerHTML = `<option value="">All Campaigns</option>` +
+        campaigns.map(c => `<option value="${c.id}" ${String(c.id) === String(cur) ? "selected" : ""}>${escapeHtml(c.name)} (${c.status.toUpperCase()})</option>`).join("");
+    }
+
+    const agentQueueCampFilter = document.getElementById("agentQueueCampaignFilter");
+    if (agentQueueCampFilter) {
+      const cur = state.agentQueueCampaignId || "";
+      agentQueueCampFilter.innerHTML = `<option value="">All Campaigns</option>` +
+        campaigns.map(c => `<option value="${c.id}" ${String(c.id) === String(cur) ? "selected" : ""}>${escapeHtml(c.name)}</option>`).join("");
+    }
+
     return campaigns;
   } catch (err) {
     return [];
@@ -312,18 +338,19 @@ async function loadLeaderDashboard() {
     const custSummary = analytics.customer_summary || {};
 
     // 6 KPI Cards
-    document.getElementById("kpiTotalCustomers").textContent = kpis.total_pool ?? kpis.total_customers;
+    document.getElementById("kpiTotalCustomers").textContent = kpis.total_customers ?? kpis.total_pool;
     document.getElementById("kpiTotalCustomersSub").textContent =
-      state.overviewCampaignId ? `${kpis.customers_scored} scored in campaign` : "Registered in SQLite DB";
+      state.overviewCampaignId ? `In selected campaign (${kpis.total_pool} global pool)` : `${kpis.total_pool} registered in SQLite DB`;
 
     document.getElementById("kpiActiveCampaigns").textContent = kpis.active_campaigns ?? 0;
     document.getElementById("kpiActiveCampaignsSub").textContent = `Out of ${kpis.total_campaigns ?? 0} total campaigns`;
 
-    document.getElementById("kpiHighPriorityLeads").textContent = kpis.high_priority_leads ?? kpis.high_priority_remaining;
-    document.getElementById("kpiHighPrioritySub").textContent = `${kpis.high_priority_remaining} uncontacted remaining`;
+    const pDist = analytics.priority_distribution || { High: 0, Medium: 0, Low: 0 };
+    document.getElementById("kpiHighPriorityLeads").textContent = kpis.total_predictions ?? kpis.customers_scored ?? 0;
+    document.getElementById("kpiHighPrioritySub").textContent = `H: ${pDist.High || 0} | M: ${pDist.Medium || 0} | L: ${pDist.Low || 0}`;
 
-    document.getElementById("kpiAssignedCustomers").textContent = kpis.total_assigned;
-    document.getElementById("kpiAssignedSub").textContent = `${kpis.pending_calls} pending in agent queues`;
+    document.getElementById("kpiAssignedCustomers").textContent = kpis.assigned_customers ?? kpis.total_assigned;
+    document.getElementById("kpiAssignedSub").textContent = `${kpis.unassigned_customers ?? 0} unassigned | ${kpis.pending_calls} pending`;
 
     document.getElementById("kpiCallsCompleted").textContent = kpis.calls_completed;
     document.getElementById("kpiCallsSub").textContent = `${kpis.conversion_rate}% conversion (${kpis.successful_subscriptions} subscribed)`;
@@ -331,12 +358,42 @@ async function loadLeaderDashboard() {
     document.getElementById("kpiPendingFollowups").textContent = kpis.pending_followups;
     document.getElementById("kpiFollowupsSub").textContent = `${kpis.overdue_followups} overdue callbacks`;
 
+    // Agent Workload Strip on Dashboard
+    const workloadStrip = document.getElementById("dashboardAgentWorkloadStrip");
+    if (workloadStrip) {
+      const agents = analytics.agent_workload || analytics.agent_performance || [];
+      workloadStrip.innerHTML = agents.length ? agents.map(a => {
+        const cap = a.max_capacity || 50;
+        const load = a.active_workload ?? a.pending_queue ?? 0;
+        const pct = Math.min(100, Math.round((load / cap) * 100));
+        return `
+          <div class="workload-card">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:0.25rem;">
+              <strong style="font-size:0.88rem;">${escapeHtml(a.agent_name)}</strong>
+              <span class="badge ${a.is_active ? "badge-success" : "badge-draft"}">${a.is_active ? "ACTIVE" : "INACTIVE"}</span>
+            </div>
+            <div style="font-size:0.78rem; color:var(--color-text-secondary); display:flex; justify-content:space-between;">
+              <span>Workload: <strong>${load} / ${cap}</strong></span>
+              <span>${a.calls_completed} calls (${a.conversion_rate}% conv)</span>
+            </div>
+            <div class="workload-bar-track">
+              <div class="workload-bar-fill" style="width:${pct}%; background:${pct >= 90 ? "var(--color-danger)" : pct >= 65 ? "var(--color-warning)" : "var(--color-primary)"};"></div>
+            </div>
+          </div>
+        `;
+      }).join("") : `<div class="empty-state" style="padding:1rem;">No agents found.</div>`;
+    }
+
     // Customer Summary Card
     document.getElementById("custSummaryTotal").textContent = custSummary.total_customers ?? kpis.total_pool ?? 0;
     document.getElementById("custSummaryPrioritized").textContent = custSummary.prioritized_customers ?? 0;
     document.getElementById("custSummaryAssigned").textContent = custSummary.assigned_customers ?? 0;
     document.getElementById("custSummaryUnassigned").textContent = custSummary.unassigned_customers ?? 0;
     document.getElementById("custSummaryNew7d").textContent = custSummary.new_customers_7d ?? 0;
+    const btnOverScore = document.getElementById("btnOverviewScoreAssignUnassigned");
+    if (btnOverScore) {
+      btnOverScore.style.display = (custSummary.unassigned_customers > 0) ? "inline-flex" : "none";
+    }
 
     // Needs Attention Container
     const needsContainer = document.getElementById("needsAttentionContainer");
@@ -400,6 +457,14 @@ function renderRecentCallsTable(calls) {
   `).join("");
 }
 
+function campaignStatusBadgeClass(status) {
+  const s = (status || "").toLowerCase();
+  if (s === "active") return "badge-success";
+  if (s === "paused") return "badge-paused";
+  if (s === "completed") return "badge-completed";
+  return "badge-draft";
+}
+
 function renderRecentCampaignsTable(campaigns) {
   const tbody = document.getElementById("dashboardCampaignsTbody");
   if (!tbody) return;
@@ -411,19 +476,15 @@ function renderRecentCampaignsTable(campaigns) {
     <tr>
       <td>
         <strong>${escapeHtml(c.name)}</strong>
-        <div style="font-size: 0.72rem; color: var(--color-text-muted);">${c.total_prioritized} prioritized leads</div>
+        <div style="font-size: 0.72rem; color: var(--color-text-muted);">${escapeHtml(c.product || "Term Deposit")} &bull; ${c.predicted_customers ?? c.total_prioritized} predicted</div>
       </td>
       <td>
         <strong>${c.calls_completed} / ${c.target_calls}</strong>
-        <div style="font-size: 0.72rem; color: var(--color-text-muted);">${c.target_progress}% goal</div>
+        <div style="font-size: 0.72rem; color: var(--color-text-muted);">${c.conversion_rate ?? 0}% conv (${c.successful_subscriptions ?? 0} sub)</div>
       </td>
-      <td><span class="badge ${c.status === "active" ? "badge-success" : "badge-draft"}">${c.status.toUpperCase()}</span></td>
+      <td><span class="badge ${campaignStatusBadgeClass(c.status)}">${c.status.toUpperCase()}</span></td>
       <td>
-        ${c.status === "draft" ? `
-          <button class="btn btn-sm btn-primary" onclick="launchCampaignAction(${c.id})">Launch</button>
-        ` : `
-          <button class="btn btn-sm btn-outline" onclick="viewCampaignPredictions(${c.id})">View</button>
-        `}
+        <button class="btn btn-sm btn-outline" onclick="openCampaignPerformanceModal(${c.id})">Stats</button>
       </td>
     </tr>
   `).join("");
@@ -439,6 +500,7 @@ async function loadCustomerPool() {
     tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; padding: 2rem; color: var(--color-text-muted);"><span class="spinner-inline spinner-dark"></span> Loading customers from SQLite...</td></tr>`;
   }
   try {
+    await syncCampaignDropdowns();
     const page = state.customerPoolPage || 1;
     const pageSize = state.customerPoolPageSize || 10;
     const f = state.customerFilters;
@@ -448,6 +510,7 @@ async function loadCustomerPool() {
       page_size: String(pageSize)
     });
     if (f.search) params.set("search", f.search);
+    if (f.campaign_id) params.set("campaign_id", f.campaign_id);
     if (f.job) params.set("job", f.job);
     if (f.education) params.set("education", f.education);
     if (f.housing) params.set("housing", f.housing);
@@ -483,11 +546,17 @@ async function loadCustomerPool() {
           <div style="font-weight: 700; color: var(--color-text-primary);">${escapeHtml(c.name)}</div>
           <div style="font-size: 0.74rem; color: var(--color-text-muted);">${escapeHtml(c.education || "unknown")} &bull; ${escapeHtml(c.marital || "unknown")}</div>
         </td>
-        <td>${c.age}</td>
-        <td><span class="badge badge-draft">${escapeHtml(c.job || "unknown")}</span></td>
+        <td>
+          <div>${c.age} yrs</div>
+          <span class="badge ${"badge-draft"}">${escapeHtml(c.job || "unknown")}</span>
+        </td>
         <td>
           <div style="font-weight: 500;">${escapeHtml(c.phone)}</div>
           <div style="font-size: 0.73rem; color: var(--color-text-muted);">${escapeHtml(c.contact || "not specified")}</div>
+        </td>
+        <td>
+          ${c.campaign_name ? `<span class="badge badge-info">${escapeHtml(c.campaign_name)}</span>` : `<span class="badge badge-draft">Global Pool</span>`}
+          ${c.assigned_agent_name ? `<div style="font-size: 0.72rem; color: var(--color-text-muted); margin-top: 0.2rem;">Agent: ${escapeHtml(c.assigned_agent_name)}</div>` : ""}
         </td>
         <td>
           <span class="badge ${c.housing === "yes" ? "badge-med" : "badge-draft"}" title="Housing Loan">H: ${escapeHtml((c.housing || "no").toUpperCase())}</span>
@@ -495,7 +564,7 @@ async function loadCustomerPool() {
         </td>
         <td>
           <span class="badge ${statusBadgeClass(c.customer_status)}">${escapeHtml(c.customer_status || "New")}</span>
-          ${c.latest_priority ? `<div style="font-size: 0.72rem; color: var(--color-text-muted); margin-top: 0.2rem;">ML: ${escapeHtml(c.latest_priority)} (${c.latest_probability}%)</div>` : ""}
+          ${c.latest_priority ? `<div style="font-size: 0.72rem; margin-top: 0.2rem;"><span class="badge ${c.latest_priority === "High" ? "badge-high" : c.latest_priority === "Medium" ? "badge-med" : "badge-low"}">${escapeHtml(c.latest_priority)} (${c.latest_probability}%)</span></div>` : ""}
         </td>
         <td style="text-align: right; white-space: nowrap;">
           <button class="btn btn-icon-sm btn-outline" onclick="openCustomerDetailModal(${c.id})" title="View Customer Details">View</button>
@@ -532,10 +601,30 @@ function setFieldError(inputId, errorId, message) {
   if (err) err.textContent = message;
 }
 
-function openAddCustomerModal() {
+async function populateActiveCampaignSelect(selectId) {
+  const select = document.getElementById(selectId);
+  if (!select) return [];
+  try {
+    const data = await apiRequest("/api/campaigns?status=active", { suppressToast: true });
+    const activeCamps = data.campaigns || [];
+    if (!activeCamps.length) {
+      select.innerHTML = `<option value="">No active campaigns available (create & activate one first)</option>`;
+      return [];
+    }
+    select.innerHTML = activeCamps.map(c =>
+      `<option value="${c.id}" ${c.id === state.activeCampaignId ? "selected" : ""}>${escapeHtml(c.name)} (${escapeHtml(c.product || "Term Deposit")})</option>`
+    ).join("");
+    return activeCamps;
+  } catch (err) {
+    select.innerHTML = `<option value="">Unable to load active campaigns</option>`;
+    return [];
+  }
+}
+
+async function openAddCustomerModal() {
   clearCustomerFormErrors();
   document.getElementById("customerModalTitle").textContent = "Add New Customer";
-  document.getElementById("btnSubmitCustomerForm").textContent = "Save Customer";
+  document.getElementById("btnSubmitCustomerForm").textContent = "Save, Score & Assign";
   document.getElementById("custFormId").value = "";
   document.getElementById("customerFormElement").reset();
   document.getElementById("custDefault").value = "no";
@@ -545,6 +634,13 @@ function openAddCustomerModal() {
   document.getElementById("custPdays").value = "999";
   document.getElementById("custPrevious").value = "0";
   document.getElementById("custPoutcome").value = "nonexistent";
+  document.getElementById("custCampaignSelectGroup").style.display = "block";
+  const activeCamps = await populateActiveCampaignSelect("custCampaignId");
+  const alertBox = document.getElementById("custFormAlert");
+  if (!activeCamps.length && alertBox) {
+    alertBox.style.display = "block";
+    alertBox.textContent = "No active campaigns found. Please create or activate a campaign before adding customers.";
+  }
   openModal("modalCustomerForm");
 }
 
@@ -556,6 +652,7 @@ async function openEditCustomerModal(customerId) {
     document.getElementById("customerModalTitle").textContent = `Edit Customer #${c.id}`;
     document.getElementById("btnSubmitCustomerForm").textContent = "Update Customer";
     document.getElementById("custFormId").value = c.id;
+    document.getElementById("custCampaignSelectGroup").style.display = "none";
     document.getElementById("custName").value = c.name || "";
     document.getElementById("custPhone").value = c.phone || "";
     document.getElementById("custAge").value = c.age ?? "";
@@ -658,9 +755,22 @@ function collectAndValidateCustomerForm() {
   const euribor3m = optFloat("custEuribor3m", "errCustEuribor3m", 0, 15);
   const nr_employed = optFloat("custNrEmployed", "errCustNrEmployed", 4000, 6000);
 
+  const isEdit = Boolean(document.getElementById("custFormId").value);
+  let campaign_id = null;
+  if (!isEdit) {
+    const campVal = document.getElementById("custCampaignId").value;
+    if (!campVal) {
+      setFieldError("custCampaignId", "errCustCampaignId", "Please select an active campaign.");
+      valid = false;
+    } else {
+      campaign_id = parseInt(campVal, 10);
+    }
+  }
+
   if (!valid) return null;
 
   return {
+    ...(campaign_id ? { campaign_id } : {}),
     name,
     phone,
     age,
@@ -694,7 +804,7 @@ async function submitCustomerForm(e) {
   const submitBtn = document.getElementById("btnSubmitCustomerForm");
   const originalText = submitBtn.textContent;
   submitBtn.disabled = true;
-  submitBtn.innerHTML = `<span class="spinner-inline"></span> Saving...`;
+  submitBtn.innerHTML = `<span class="spinner-inline"></span> ${custId ? "Updating..." : "Scoring & Assigning..."}`;
 
   try {
     const isEdit = Boolean(custId);
@@ -707,7 +817,10 @@ async function submitCustomerForm(e) {
       suppressToast: true
     });
 
-    showToast(res.message || (isEdit ? "Customer updated!" : "Customer added!"));
+    if (!isEdit && payload.campaign_id) {
+      state.activeCampaignId = payload.campaign_id;
+    }
+    showToast(res.message || (isEdit ? "Customer updated!" : "Customer added, scored, and assigned!"));
     closeModal("modalCustomerForm");
     loadCustomerPool();
   } catch (err) {
@@ -718,6 +831,7 @@ async function submitCustomerForm(e) {
     }
     if (err.payload && err.payload.errors) {
       const map = {
+        campaign_id: ["custCampaignId", "errCustCampaignId"],
         name: ["custName", "errCustName"],
         phone: ["custPhone", "errCustPhone"],
         age: ["custAge", "errCustAge"],
@@ -735,6 +849,19 @@ async function submitCustomerForm(e) {
   }
 }
 
+async function scoreAndAssignUnassignedAction(campaignId = null) {
+  try {
+    const campId = campaignId || state.overviewCampaignId || state.customerFilters.campaign_id || null;
+    showToast("Passing unassigned customers through XGBoost ML & balancing agents...", "info");
+    const res = await apiRequest("/api/customers/score-and-assign-unassigned", {
+      method: "POST",
+      body: campId ? { campaign_id: parseInt(campId, 10) } : {}
+    });
+    showToast(res.message || "Unassigned customers scored and assigned!");
+    loadViewData(state.activeView);
+  } catch (err) {}
+}
+
 async function openCustomerDetailModal(customerId) {
   try {
     const res = await apiRequest(`/api/customers/${customerId}`);
@@ -742,21 +869,21 @@ async function openCustomerDetailModal(customerId) {
     state.viewingCustomerId = c.id;
 
     document.getElementById("detailCustName").textContent = `${c.name} (ID #${c.id})`;
-    document.getElementById("detailCustSub").textContent = `Phone: ${c.phone} | Status: ${c.customer_status || "New"}`;
+    document.getElementById("detailCustSub").textContent = `Phone: ${c.phone} | Campaign: ${c.campaign_name || "Global Pool"} | Status: ${c.customer_status || "New"}`;
 
     const predsHtml = (c.predictions && c.predictions.length)
       ? c.predictions.map(p => `
         <div style="display:flex; justify-content:space-between; padding:0.45rem 0; border-bottom:1px solid var(--color-border-subtle); font-size:0.83rem;">
-          <span>Campaign #${p.campaign_id} &bull; ${escapeHtml(p.model_used)} (${escapeHtml(p.scenario)})</span>
+          <span><strong>${escapeHtml(p.campaign_name || `Campaign #${p.campaign_id}`)}</strong> &bull; ${escapeHtml(p.model_used)} (${escapeHtml(p.scenario)})</span>
           <span><strong>${p.subscription_percentage}%</strong> <span class="badge ${p.priority === "High" ? "badge-high" : p.priority === "Medium" ? "badge-med" : "badge-low"}">${escapeHtml(p.priority)}</span></span>
         </div>
       `).join("")
-      : `<div style="font-size:0.82rem; color:var(--color-text-muted);">No ML campaign predictions recorded yet. Launch or re-score a campaign to generate scores.</div>`;
+      : `<div style="font-size:0.82rem; color:var(--color-text-muted);">No ML campaign predictions recorded yet.</div>`;
 
     const callsHtml = (c.recent_calls && c.recent_calls.length)
       ? c.recent_calls.map(l => `
         <div style="display:flex; justify-content:space-between; padding:0.45rem 0; border-bottom:1px solid var(--color-border-subtle); font-size:0.82rem;">
-          <span><span class="badge ${statusBadgeClass(l.call_outcome)}">${escapeHtml(l.call_outcome)}</span> by ${escapeHtml(l.agent_name || `Agent #${l.agent_id}`)}</span>
+          <span><span class="badge ${statusBadgeClass(l.call_outcome)}">${escapeHtml(l.call_outcome)}</span> by ${escapeHtml(l.agent_name || `Agent #${l.agent_id}`)} ${l.campaign_name ? `(${escapeHtml(l.campaign_name)})` : ""}</span>
           <span style="color:var(--color-text-muted);">${l.called_at ? new Date(l.called_at).toLocaleString() : "--"}</span>
         </div>
       `).join("")
@@ -817,7 +944,7 @@ async function confirmDeleteCustomer() {
 // CSV BULK IMPORT CONTROLLER
 // ============================================================================
 
-function openImportCsvModal() {
+async function openImportCsvModal() {
   state.selectedCsvFile = null;
   state.lastImportId = null;
   const input = document.getElementById("csvFileInput");
@@ -826,6 +953,11 @@ function openImportCsvModal() {
   document.getElementById("btnUploadCsvSubmit").disabled = true;
   document.getElementById("csvImportReportContainer").style.display = "none";
   document.getElementById("impRejectedSection").style.display = "none";
+  const prog = document.getElementById("csvImportProgress");
+  if (prog) prog.classList.remove("active");
+  const agBreak = document.getElementById("impAgentBreakdown");
+  if (agBreak) agBreak.style.display = "none";
+  await populateActiveCampaignSelect("csvImportCampaignId");
   openModal("modalImportCsv");
 }
 
@@ -845,18 +977,26 @@ function handleCsvFileSelected(file) {
 }
 
 async function submitCsvImport() {
+  const campaignId = document.getElementById("csvImportCampaignId").value;
+  if (!campaignId) {
+    showToast("Please select an active campaign before uploading CSV.", "error");
+    return;
+  }
   if (!state.selectedCsvFile) {
     showToast("Please choose a CSV file first.", "error");
     return;
   }
 
   const btn = document.getElementById("btnUploadCsvSubmit");
+  const prog = document.getElementById("csvImportProgress");
   btn.disabled = true;
-  btn.innerHTML = `<span class="spinner-inline"></span> Importing...`;
+  btn.innerHTML = `<span class="spinner-inline"></span> Processing...`;
+  if (prog) prog.classList.add("active");
 
   try {
     const formData = new FormData();
     formData.append("file", state.selectedCsvFile);
+    formData.append("campaign_id", campaignId);
 
     const res = await apiRequest("/api/customers/import", {
       method: "POST",
@@ -865,11 +1005,33 @@ async function submitCsvImport() {
 
     const report = res.import_report;
     state.lastImportId = report.import_id;
+    state.activeCampaignId = parseInt(campaignId, 10);
 
     document.getElementById("impTotalRows").textContent = report.total_rows;
     document.getElementById("impSuccessCount").textContent = report.imported_count;
     document.getElementById("impDupCount").textContent = report.duplicates_skipped;
     document.getElementById("impInvalidCount").textContent = report.invalid_rows_count;
+    document.getElementById("impPredictedCount").textContent = report.predicted_count ?? 0;
+    document.getElementById("impFailedPredCount").textContent = report.failed_predictions ?? 0;
+
+    const assignSummary = report.assignment_summary || {};
+    document.getElementById("impAssignedCount").textContent = assignSummary.total_assignments_created ?? 0;
+    document.getElementById("impAwaitingCount").textContent = assignSummary.awaiting_assignment ?? 0;
+
+    const agBreak = document.getElementById("impAgentBreakdown");
+    if (agBreak) {
+      const pBreak = report.priority_breakdown || {};
+      const agList = assignSummary.agent_summary || [];
+      let html = `<div style="margin-bottom:0.35rem;"><strong>Campaign:</strong> ${escapeHtml(report.campaign_name || "")} &bull; <strong>Priorities:</strong> <span class="badge badge-high">${pBreak.High || 0} High</span> <span class="badge badge-med">${pBreak.Medium || 0} Med</span> <span class="badge badge-low">${pBreak.Low || 0} Low</span></div>`;
+      if (agList.length) {
+        html += `<div><strong>Balanced Agent Allocation:</strong> ${agList.map(a => `${escapeHtml(a.agent_name)}: +${a.assigned_in_this_run} (Load ${a.active_workload}/${a.max_capacity})`).join(" &bull; ")}</div>`;
+      } else if (assignSummary.note) {
+        html += `<div style="color:var(--color-warning);">${escapeHtml(assignSummary.note)}</div>`;
+      }
+      agBreak.innerHTML = html;
+      agBreak.style.display = "block";
+    }
+
     document.getElementById("csvImportReportContainer").style.display = "block";
 
     const rejected = report.rejected_rows || [];
@@ -890,13 +1052,14 @@ async function submitCsvImport() {
       rejSection.style.display = "none";
     }
 
-    showToast(res.message || "CSV import completed!");
+    showToast(res.message || "CSV import, prediction & assignment completed!");
     if (report.imported_count > 0) {
       loadCustomerPool();
     }
   } catch (err) {
     // Error toast shown in apiRequest
   } finally {
+    if (prog) prog.classList.remove("active");
     btn.disabled = false;
     btn.textContent = "Upload & Import CSV";
   }
@@ -905,6 +1068,99 @@ async function submitCsvImport() {
 // ============================================================================
 // 3. CAMPAIGNS, PRIORITIZATION, AGENTS, ASSIGNMENTS, CALLS, FOLLOWUPS, ANALYTICS
 // ============================================================================
+
+function openNewCampaignModal() {
+  document.getElementById("campaignModalTitle").textContent = "Create Telemarketing Campaign";
+  document.getElementById("btnSubmitNewCampaign").textContent = "Create Campaign";
+  document.getElementById("editCampId").value = "";
+  document.getElementById("newCampName").value = "";
+  document.getElementById("newCampProduct").value = "Term Deposit";
+  document.getElementById("newCampDescription").value = "";
+  document.getElementById("newCampStartDate").value = "";
+  document.getElementById("newCampEndDate").value = "";
+  document.getElementById("newCampTarget").value = "50";
+  document.getElementById("newCampStatus").value = "active";
+  document.getElementById("groupCampInitialStatus").style.display = "block";
+  openModal("modalNewCampaign");
+}
+
+async function openEditCampaignModal(campaignId) {
+  try {
+    const res = await apiRequest(`/api/campaigns/${campaignId}`);
+    const c = res.campaign;
+    document.getElementById("campaignModalTitle").textContent = `Edit Campaign #${c.id}`;
+    document.getElementById("btnSubmitNewCampaign").textContent = "Update Campaign";
+    document.getElementById("editCampId").value = c.id;
+    document.getElementById("newCampName").value = c.name || "";
+    document.getElementById("newCampProduct").value = c.product || "Term Deposit";
+    document.getElementById("newCampDescription").value = c.description || "";
+    document.getElementById("newCampStartDate").value = c.start_date || "";
+    document.getElementById("newCampEndDate").value = c.end_date || "";
+    document.getElementById("newCampTarget").value = c.target_calls || 50;
+    document.getElementById("groupCampInitialStatus").style.display = "none";
+    openModal("modalNewCampaign");
+  } catch (err) {}
+}
+
+async function changeCampaignStatus(campaignId, newStatus) {
+  try {
+    const res = await apiRequest(`/api/campaigns/${campaignId}/status`, {
+      method: "POST",
+      body: { status: newStatus }
+    });
+    showToast(res.message || `Campaign updated to ${newStatus.toUpperCase()}.`);
+    await syncCampaignDropdowns();
+    loadViewData(state.activeView);
+  } catch (err) {}
+}
+
+async function openCampaignPerformanceModal(campaignId) {
+  try {
+    const res = await apiRequest(`/api/campaigns/${campaignId}/performance`);
+    const p = res.performance;
+    const agents = res.agent_breakdown || [];
+
+    document.getElementById("perfCampTitle").textContent = `${p.name} — Performance`;
+    document.getElementById("perfCampSub").textContent =
+      `Product: ${p.product || "Term Deposit"} | Status: ${(p.status || "").toUpperCase()} | Schedule: ${p.start_date || "--"} to ${p.end_date || "--"}`;
+
+    const agentRows = agents.length ? agents.map(a => `
+      <tr>
+        <td><strong>${escapeHtml(a.agent_name)}</strong></td>
+        <td>${a.assigned_customers}</td>
+        <td>${a.pending_calls}</td>
+        <td>${a.completed_calls}</td>
+        <td>${a.successful_subscriptions}</td>
+        <td><strong>${a.conversion_rate}%</strong></td>
+      </tr>
+    `).join("") : `<tr><td colspan="6" style="text-align:center; color:var(--color-text-muted);">No agent activity recorded in this campaign yet.</td></tr>`;
+
+    document.getElementById("campaignPerformanceBody").innerHTML = `
+      <div class="summary-metrics-grid" style="grid-template-columns: repeat(5, minmax(0, 1fr));">
+        <div class="summary-metric-tile"><div class="summary-metric-label">Total Customers</div><div class="summary-metric-value">${p.total_customers}</div></div>
+        <div class="summary-metric-tile"><div class="summary-metric-label">Predicted</div><div class="summary-metric-value">${p.predicted_customers}</div></div>
+        <div class="summary-metric-tile"><div class="summary-metric-label">High Priority</div><div class="summary-metric-value" style="color:var(--priority-high-text);">${p.high_priority_count}</div></div>
+        <div class="summary-metric-tile"><div class="summary-metric-label">Medium Priority</div><div class="summary-metric-value" style="color:var(--priority-med-text);">${p.medium_priority_count}</div></div>
+        <div class="summary-metric-tile"><div class="summary-metric-label">Low Priority</div><div class="summary-metric-value">${p.low_priority_count}</div></div>
+        <div class="summary-metric-tile"><div class="summary-metric-label">Assigned</div><div class="summary-metric-value">${p.assigned_customers}</div></div>
+        <div class="summary-metric-tile"><div class="summary-metric-label">Pending Calls</div><div class="summary-metric-value">${p.pending_calls}</div></div>
+        <div class="summary-metric-tile"><div class="summary-metric-label">Completed Calls</div><div class="summary-metric-value">${p.completed_calls}</div></div>
+        <div class="summary-metric-tile"><div class="summary-metric-label">Subscriptions</div><div class="summary-metric-value" style="color:var(--color-success);">${p.successful_subscriptions}</div></div>
+        <div class="summary-metric-tile"><div class="summary-metric-label">Conversion Rate</div><div class="summary-metric-value" style="color:var(--color-primary);">${p.conversion_rate}%</div></div>
+      </div>
+      <div class="form-section-heading">Agent Performance in Campaign</div>
+      <div class="table-container">
+        <table class="data-table">
+          <thead>
+            <tr><th>Agent</th><th>Assigned</th><th>Pending</th><th>Completed</th><th>Subscribed</th><th>Conversion</th></tr>
+          </thead>
+          <tbody>${agentRows}</tbody>
+        </table>
+      </div>
+    `;
+    openModal("modalCampaignPerformance");
+  } catch (err) {}
+}
 
 async function loadCampaigns() {
   try {
@@ -917,41 +1173,53 @@ async function loadCampaigns() {
       return;
     }
 
-    tbody.innerHTML = campaigns.map(c => `
+    tbody.innerHTML = campaigns.map(c => {
+      const s = (c.status || "").toLowerCase();
+      let lifecycleBtns = "";
+      if (s === "created" || s === "draft" || s === "paused") {
+        lifecycleBtns += `<button class="btn btn-sm btn-primary" onclick="changeCampaignStatus(${c.id}, 'active')">Activate</button> `;
+      }
+      if (s === "active") {
+        lifecycleBtns += `<button class="btn btn-sm btn-outline" onclick="changeCampaignStatus(${c.id}, 'paused')">Pause</button> `;
+      }
+      if (s === "active" || s === "paused" || s === "created" || s === "draft") {
+        lifecycleBtns += `<button class="btn btn-sm btn-outline" onclick="changeCampaignStatus(${c.id}, 'completed')">Complete</button> `;
+      }
+
+      return `
       <tr>
         <td><strong>#${c.id}</strong></td>
         <td>
           <div style="font-weight: 700; color: var(--color-text-primary);">${escapeHtml(c.name)}</div>
-          <div style="font-size: 0.75rem; color: var(--color-text-secondary);">${escapeHtml(c.description || "Target deposit campaign")}</div>
+          <div style="font-size: 0.74rem; color: var(--color-primary); font-weight: 600;">${escapeHtml(c.product || "Term Deposit")}</div>
+          <div style="font-size: 0.73rem; color: var(--color-text-secondary);">${escapeHtml(c.description || "Banking marketing campaign")}</div>
         </td>
+        <td style="font-size: 0.78rem; color: var(--color-text-secondary); white-space: nowrap;">
+          ${c.start_date ? escapeHtml(c.start_date) : "--"}<br>to ${c.end_date ? escapeHtml(c.end_date) : "--"}
+        </td>
+        <td><span class="badge ${campaignStatusBadgeClass(c.status)}">${c.status.toUpperCase()}</span></td>
         <td>
-          <div style="font-weight: 700;">${c.calls_completed || 0} / ${c.target_calls}</div>
-          <div style="font-size: 0.72rem; color: var(--color-text-secondary);">${c.target_progress || 0}% completed</div>
+          <div><strong>${c.total_customers ?? c.total_prioritized}</strong> customers</div>
+          <div style="font-size: 0.73rem; color: var(--color-text-muted);">${c.predicted_customers ?? c.total_prioritized} predicted &bull; ${c.assigned_customers ?? 0} assigned</div>
         </td>
-        <td><span class="badge ${c.status === "active" ? "badge-success" : "badge-draft"}">${c.status.toUpperCase()}</span></td>
-        <td><strong>${c.total_prioritized}</strong> scored</td>
         <td>
           <span class="badge badge-high">${c.high_priority_count} H</span>
           <span class="badge badge-med">${c.medium_priority_count} M</span>
           <span class="badge badge-low">${c.low_priority_count} L</span>
         </td>
-        <td style="font-size: 0.8rem; color: var(--color-text-muted);">${c.created_at ? new Date(c.created_at).toLocaleDateString() : "--"}</td>
+        <td>
+          <div style="font-weight: 700;">${c.completed_calls ?? c.calls_completed ?? 0} / ${c.target_calls} calls</div>
+          <div style="font-size: 0.72rem; color: var(--color-text-secondary);">${c.conversion_rate ?? 0}% conv (${c.successful_subscriptions ?? 0} sub)</div>
+        </td>
         <td style="white-space: nowrap;">
-          ${c.status === "draft" ? `
-            <button class="btn btn-sm btn-primary" onclick="launchCampaignAction(${c.id})">
-              Launch & Prioritize
-            </button>
-          ` : `
-            <button class="btn btn-sm btn-outline" onclick="viewCampaignPredictions(${c.id})">
-              View Queue
-            </button>
-            <button class="btn btn-sm btn-outline" onclick="launchCampaignAction(${c.id})" title="Re-score all customers including newly imported records">
-              Re-score Pool
-            </button>
-          `}
+          ${lifecycleBtns}
+          <button class="btn btn-sm btn-outline" onclick="openEditCampaignModal(${c.id})">Edit</button>
+          <button class="btn btn-sm btn-outline" onclick="openCampaignPerformanceModal(${c.id})">Stats</button>
+          <button class="btn btn-sm btn-outline" onclick="viewCampaignPredictions(${c.id})">Queue</button>
         </td>
       </tr>
-    `).join("");
+      `;
+    }).join("");
   } catch (err) {
     console.error("Error loading campaigns", err);
   }
@@ -1015,7 +1283,7 @@ async function loadPredictions() {
         <td><strong>#${c.rank}</strong></td>
         <td>
           <div style="font-weight: 700;">${escapeHtml(c.customer_name)}</div>
-          <div style="font-size: 0.75rem; color: var(--color-text-muted);">ID: ${c.customer_id}</div>
+          <div style="font-size: 0.75rem; color: var(--color-text-muted);">ID: ${c.customer_id} ${c.campaign_name ? `&bull; ${escapeHtml(c.campaign_name)}` : ""}</div>
         </td>
         <td>${c.customer_age} yrs, ${escapeHtml(c.customer_job)}</td>
         <td>${escapeHtml(c.customer_phone)}</td>
@@ -1032,8 +1300,13 @@ async function loadPredictions() {
             ${escapeHtml(c.priority)}
           </span>
         </td>
-        <td style="font-size: 0.8rem;">${escapeHtml(c.model_used)}</td>
-        <td style="font-size: 0.8rem; color: var(--color-text-secondary);">${escapeHtml(c.scenario)}</td>
+        <td>
+          ${c.assigned_agent_name ? `<span class="badge badge-info">${escapeHtml(c.assigned_agent_name)}</span>` : `<span class="badge badge-draft">Awaiting</span>`}
+        </td>
+        <td style="font-size: 0.8rem;">
+          <div>${escapeHtml(c.model_used)}</div>
+          <div style="font-size: 0.73rem; color: var(--color-text-muted);">${escapeHtml(c.scenario)}</div>
+        </td>
       </tr>
     `).join("");
   } catch (err) {
@@ -1043,37 +1316,118 @@ async function loadPredictions() {
 
 async function loadAssignments() {
   try {
-    const data = await apiRequest(`/api/assignments?campaign_id=${state.activeCampaignId || 1}`);
+    await syncCampaignDropdowns();
+    const campParam = state.assignmentsCampaignId ? `?campaign_id=${state.assignmentsCampaignId}` : "";
+    const data = await apiRequest(`/api/assignments${campParam}`);
     const assignments = data.assignments || [];
+    const summary = data.summary || {};
+    const workloads = data.agent_workload || [];
 
-    const total = assignments.length;
-    const pending = assignments.filter(a => a.status === "pending").length;
-    const completed = assignments.filter(a => a.status === "completed").length;
+    document.getElementById("kpiAssignmentsTotal").textContent = summary.total_assigned ?? assignments.length;
+    document.getElementById("kpiAssignmentsPending").textContent = summary.pending ?? assignments.filter(a => a.status === "pending").length;
+    document.getElementById("kpiAssignmentsCompleted").textContent = summary.completed ?? assignments.filter(a => a.status === "completed").length;
+    const awaitingEl = document.getElementById("kpiAssignmentsAwaiting");
+    if (awaitingEl) awaitingEl.textContent = summary.awaiting_assignment ?? 0;
 
-    document.getElementById("kpiAssignmentsTotal").textContent = total;
-    document.getElementById("kpiAssignmentsPending").textContent = pending;
-    document.getElementById("kpiAssignmentsCompleted").textContent = completed;
+    const strip = document.getElementById("assignmentWorkloadStrip");
+    if (strip) {
+      strip.innerHTML = workloads.map(w => {
+        const cap = w.max_capacity || 50;
+        const pct = Math.min(100, Math.round((w.active_workload / cap) * 100));
+        return `
+          <div class="workload-card">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <strong style="font-size:0.86rem;">${escapeHtml(w.agent_name)}</strong>
+              <span class="badge ${w.is_active ? "badge-success" : "badge-draft"}">${w.is_active ? "ACTIVE" : "INACTIVE"}</span>
+            </div>
+            <div style="font-size:0.76rem; color:var(--color-text-secondary); margin-top:0.25rem;">
+              Assigned: <strong>${w.campaign_assigned}</strong> &bull; Active Load: <strong>${w.active_workload} / ${cap}</strong>
+            </div>
+            <div class="workload-bar-track">
+              <div class="workload-bar-fill" style="width:${pct}%;"></div>
+            </div>
+          </div>
+        `;
+      }).join("");
+    }
 
     const tbody = document.getElementById("assignmentsListTbody");
     if (!assignments.length) {
-      tbody.innerHTML = `<tr><td colspan="7" class="empty-state">No customers assigned yet. Click "Distribute Unassigned Customers" above.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8" class="empty-state">No customers assigned yet.</td></tr>`;
       return;
     }
 
     tbody.innerHTML = assignments.map(a => `
       <tr>
         <td>#${a.id}</td>
-        <td><strong>${escapeHtml(a.customer_name)}</strong></td>
-        <td>${escapeHtml(a.customer_phone)}</td>
+        <td>
+          <strong>${escapeHtml(a.customer_name)}</strong>
+          <div style="font-size:0.73rem; color:var(--color-text-muted);">${escapeHtml(a.customer_phone)}</div>
+        </td>
+        <td><span class="badge badge-info">${escapeHtml(a.campaign_name || `Campaign #${a.campaign_id}`)}</span></td>
         <td><span class="badge badge-info">${escapeHtml(a.agent_name || `Agent #${a.agent_id}`)}</span></td>
         <td><span class="badge ${a.priority === "High" ? "badge-high" : a.priority === "Medium" ? "badge-med" : "badge-low"}">${escapeHtml(a.priority)}</span></td>
-        <td><span class="badge ${a.status === "completed" ? "badge-success" : "badge-warning"}">${escapeHtml(a.status.toUpperCase())}</span></td>
+        <td><span class="badge ${a.status === "completed" ? "badge-success" : a.status === "in_progress" ? "badge-med" : "badge-warning"}">${escapeHtml(a.status.toUpperCase())}</span></td>
         <td style="font-size: 0.8rem; color: var(--color-text-muted);">${a.assigned_at ? new Date(a.assigned_at).toLocaleDateString() : "--"}</td>
+        <td>
+          ${a.status !== "completed" ? `
+            <button class="btn btn-sm btn-outline" onclick="openReassignModal(${a.id}, '${escapeHtml(a.customer_name).replace(/'/g, "\\'")}', '${escapeHtml(a.agent_name || "").replace(/'/g, "\\'")}', ${a.agent_id})">Reassign</button>
+          ` : `<span style="font-size:0.75rem; color:var(--color-text-muted);">Done</span>`}
+        </td>
       </tr>
     `).join("");
   } catch (err) {
     console.error("Assignments load error", err);
   }
+}
+
+async function openReassignModal(assignmentId, customerName, currentAgentName, currentAgentId) {
+  document.getElementById("reassignAssignmentId").value = assignmentId;
+  document.getElementById("reassignCustName").textContent = customerName;
+  document.getElementById("reassignCurrentAgent").textContent = currentAgentName;
+  try {
+    const data = await apiRequest("/api/agents");
+    const activeAgents = (data.agents || []).filter(a => a.is_active && a.id !== currentAgentId);
+    const select = document.getElementById("reassignAgentSelect");
+    if (!activeAgents.length) {
+      select.innerHTML = `<option value="">No other active agents available</option>`;
+      document.getElementById("btnConfirmReassign").disabled = true;
+    } else {
+      select.innerHTML = activeAgents.map(a =>
+        `<option value="${a.id}">${escapeHtml(a.full_name)} (Load: ${a.active_workload}/${a.max_capacity})</option>`
+      ).join("");
+      document.getElementById("btnConfirmReassign").disabled = false;
+    }
+    openModal("modalReassignCustomer");
+  } catch (err) {}
+}
+
+async function confirmManualReassign() {
+  const assignmentId = document.getElementById("reassignAssignmentId").value;
+  const newAgentId = document.getElementById("reassignAgentSelect").value;
+  if (!assignmentId || !newAgentId) return;
+  try {
+    const res = await apiRequest(`/api/assignments/${assignmentId}/reassign`, {
+      method: "POST",
+      body: { agent_id: parseInt(newAgentId, 10) }
+    });
+    showToast(res.message || "Customer reassigned.");
+    closeModal("modalReassignCustomer");
+    loadAssignments();
+    loadAgents();
+  } catch (err) {}
+}
+
+async function toggleAgentActive(agentId, currentActive) {
+  try {
+    const res = await apiRequest(`/api/agents/${agentId}`, {
+      method: "PUT",
+      body: { is_active: !currentActive }
+    });
+    showToast(res.message || "Agent status updated.");
+    loadAgents();
+    loadAssignments();
+  } catch (err) {}
 }
 
 async function loadAgents() {
@@ -1082,21 +1436,34 @@ async function loadAgents() {
     const agents = data.agents || [];
     const tbody = document.getElementById("agentsListTbody");
 
-    tbody.innerHTML = agents.map(a => `
+    tbody.innerHTML = agents.map(a => {
+      const load = a.active_workload ?? a.pending_load ?? 0;
+      const cap = a.max_capacity || 50;
+      const pct = Math.min(100, Math.round((load / cap) * 100));
+      return `
       <tr>
         <td>
           <div style="font-weight: 700; color: var(--color-text-primary);">${escapeHtml(a.full_name)}</div>
-          <div style="font-size: 0.75rem; color: var(--color-text-muted);">Role: Calling Agent</div>
+          <div style="font-size: 0.75rem; color: var(--color-text-muted);">${escapeHtml(a.email || "--")}</div>
         </td>
         <td><code>${escapeHtml(a.username)}</code></td>
-        <td>${escapeHtml(a.email || "--")}</td>
+        <td style="min-width:150px;">
+          <div style="font-size:0.8rem;"><strong>${load} / ${cap}</strong> (${a.available_capacity ?? Math.max(0, cap - load)} free)</div>
+          <div class="workload-bar-track"><div class="workload-bar-fill" style="width:${pct}%;"></div></div>
+        </td>
         <td><strong>${a.pending_load}</strong> pending</td>
         <td>${a.calls_completed} calls</td>
         <td><span class="badge badge-success">${a.subscriptions} Subscribed</span></td>
-        <td><strong>${a.calls_completed > 0 ? Math.round((a.subscriptions / a.calls_completed) * 100) : 0}%</strong></td>
-        <td><span class="badge ${a.is_active ? "badge-success" : "badge-draft"}">${a.is_active ? "ACTIVE" : "INACTIVE"}</span></td>
+        <td><strong>${a.conversion_rate ?? (a.calls_completed > 0 ? Math.round((a.subscriptions / a.calls_completed) * 100) : 0)}%</strong></td>
+        <td style="white-space:nowrap;">
+          <span class="badge ${a.is_active ? "badge-success" : "badge-draft"}">${a.is_active ? "ACTIVE" : "INACTIVE"}</span>
+          <button class="btn btn-sm btn-outline" style="margin-left:0.35rem;" onclick="toggleAgentActive(${a.id}, ${a.is_active})">
+            ${a.is_active ? "Deactivate" : "Activate"}
+          </button>
+        </td>
       </tr>
-    `).join("");
+      `;
+    }).join("");
   } catch (err) {
     console.error("Agents load error", err);
   }
@@ -1215,18 +1582,24 @@ async function loadAgentDashboard() {
     document.getElementById("kpiAgentFollowupsDue").textContent = kpis.followups_due;
 
     const nextCust = nextCallData.next_customer;
+    const nextCampEl = document.getElementById("nextCallCampaign");
     if (nextCust) {
       state.callingCustomer = nextCust;
       document.getElementById("nextCallReason").textContent = nextCust.recommendation_reason || "Recommended Next Customer";
       document.getElementById("nextCallName").textContent = nextCust.customer_name;
+      if (nextCampEl) {
+        nextCampEl.textContent = `Campaign: ${nextCust.campaign_name || `#${nextCust.campaign_id}`}`;
+        nextCampEl.style.display = "inline-flex";
+      }
       document.getElementById("nextCallPhone").textContent = `Phone: ${nextCust.customer_phone}`;
       document.getElementById("nextCallDemographics").textContent = `${nextCust.age} yrs | ${nextCust.job || "Client"}`;
-      document.getElementById("nextCallPropensity").textContent = `Propensity: ${nextCust.subscription_percentage ? nextCust.subscription_percentage + "%" : "High"}`;
+      document.getElementById("nextCallPropensity").textContent = `Propensity: ${nextCust.subscription_percentage ? nextCust.subscription_percentage + "%" : "High"} (${nextCust.priority || "High"})`;
       document.getElementById("btnInitiateNextCall").style.display = "inline-flex";
     } else {
       state.callingCustomer = null;
       document.getElementById("nextCallReason").textContent = "Queue Completed";
       document.getElementById("nextCallName").textContent = "All Assigned Calls Completed!";
+      if (nextCampEl) nextCampEl.style.display = "none";
       document.getElementById("nextCallPhone").textContent = "No pending calls in queue.";
       document.getElementById("nextCallDemographics").textContent = "Check back when team leader distributes more leads.";
       document.getElementById("nextCallPropensity").textContent = "";
@@ -1244,14 +1617,21 @@ async function loadAgentDashboard() {
     tbody.innerHTML = queue.slice(0, 5).map(q => `
       <tr>
         <td><strong>#${q.queue_position}</strong></td>
-        <td><strong>${escapeHtml(q.customer_name)}</strong></td>
-        <td>${escapeHtml(q.customer_phone)}</td>
-        <td>${q.age} yrs, ${escapeHtml(q.job)}</td>
+        <td>
+          <strong>${escapeHtml(q.customer_name)}</strong>
+          <div style="font-size:0.73rem; color:var(--color-text-muted);">${escapeHtml(q.customer_phone)} &bull; ${q.age} yrs, ${escapeHtml(q.job)}</div>
+        </td>
+        <td><span class="badge badge-info">${escapeHtml(q.campaign_name || `Campaign #${q.campaign_id}`)}</span></td>
         <td><strong>${q.subscription_percentage ?? "--"}%</strong></td>
         <td><span class="badge ${q.priority === "High" ? "badge-high" : q.priority === "Medium" ? "badge-med" : "badge-low"}">${escapeHtml(q.priority)}</span></td>
         <td>
+          <span class="badge ${statusBadgeClass(q.call_status)}">${escapeHtml(q.call_status || "Not Called")}</span>
+          ${q.next_followup ? `<div style="font-size:0.71rem; color:var(--color-warning); margin-top:0.2rem;">Follow-up: ${new Date(q.next_followup.scheduled_date).toLocaleDateString()}</div>` : ""}
+        </td>
+        <td style="white-space:nowrap;">
+          <button class="btn btn-sm btn-outline" onclick='openAgentCustomerDetail(${JSON.stringify(q).replace(/'/g, "&#39;")})'>Details</button>
           <button class="btn btn-sm btn-primary" onclick='initiateCallModal(${JSON.stringify(q).replace(/'/g, "&#39;")})'>
-            Call Customer
+            Call
           </button>
         </td>
       </tr>
@@ -1261,14 +1641,69 @@ async function loadAgentDashboard() {
   }
 }
 
+function openAgentCustomerDetail(q) {
+  state.agentDetailCustomer = q;
+  document.getElementById("agentDetailCustName").textContent = `${q.customer_name} (ID #${q.customer_id})`;
+  document.getElementById("agentDetailCustSub").textContent =
+    `Phone: ${q.customer_phone} | Campaign: ${q.campaign_name || `#${q.campaign_id}`} (${q.campaign_product || "Term Deposit"})`;
+
+  const callsHtml = (q.previous_calls && q.previous_calls.length)
+    ? q.previous_calls.map(c => `
+      <div style="display:flex; justify-content:space-between; padding:0.45rem 0; border-bottom:1px solid var(--color-border-subtle); font-size:0.82rem;">
+        <span>
+          <span class="badge ${statusBadgeClass(c.call_outcome)}">${escapeHtml(c.call_outcome)}</span>
+          ${c.campaign_name ? `<strong>${escapeHtml(c.campaign_name)}</strong>` : ""}
+          &mdash; ${escapeHtml(c.remarks || "No notes")} (${c.duration_seconds}s)
+        </span>
+        <span style="color:var(--color-text-muted);">${c.called_at ? new Date(c.called_at).toLocaleString() : "--"}</span>
+      </div>
+    `).join("")
+    : `<div style="font-size:0.82rem; color:var(--color-text-muted);">No previous call history recorded.</div>`;
+
+  const fuHtml = q.next_followup
+    ? `<div style="background:var(--color-warning-light); border:1px solid var(--color-warning-border); border-radius:var(--radius-md); padding:0.75rem 1rem; font-size:0.83rem;">
+         <strong>Follow-up (${escapeHtml(q.next_followup.status.toUpperCase())}):</strong>
+         ${q.next_followup.scheduled_date ? new Date(q.next_followup.scheduled_date).toLocaleString() : "--"}<br>
+         <span style="color:var(--color-text-secondary);">${escapeHtml(q.next_followup.notes || "")}</span>
+       </div>`
+    : `<div style="font-size:0.82rem; color:var(--color-text-muted);">No follow-ups scheduled.</div>`;
+
+  document.getElementById("agentCustomerDetailBody").innerHTML = `
+    <div class="summary-metrics-grid" style="grid-template-columns: repeat(3, minmax(0, 1fr));">
+      <div class="summary-metric-tile"><div class="summary-metric-label">Prediction & Priority</div><div style="font-weight:700; margin-top:0.25rem;">${q.subscription_percentage ?? "--"}% <span class="badge ${q.priority === "High" ? "badge-high" : q.priority === "Medium" ? "badge-med" : "badge-low"}">${escapeHtml(q.priority)}</span></div></div>
+      <div class="summary-metric-tile"><div class="summary-metric-label">Demographics</div><div style="font-weight:700; margin-top:0.25rem;">${q.age} yrs &bull; ${escapeHtml(q.job)} &bull; ${escapeHtml(q.marital || "")}</div></div>
+      <div class="summary-metric-tile"><div class="summary-metric-label">Call Status</div><div style="font-weight:700; margin-top:0.25rem;"><span class="badge ${statusBadgeClass(q.call_status)}">${escapeHtml(q.call_status || "Not Called")}</span></div></div>
+    </div>
+    <div style="background:var(--color-background); border-radius:var(--radius-md); padding:0.75rem 1rem; margin-bottom:1rem; font-size:0.82rem;">
+      <strong>Education:</strong> ${escapeHtml(q.education || "N/A")} |
+      <strong>Housing Loan:</strong> ${escapeHtml(q.housing_loan || "no")} |
+      <strong>Personal Loan:</strong> ${escapeHtml(q.personal_loan || "no")} |
+      <strong>Previous Outcome:</strong> ${escapeHtml(q.poutcome || "nonexistent")}
+    </div>
+    <div class="form-section-heading">Follow-up Details</div>
+    <div style="margin-bottom:1rem;">${fuHtml}</div>
+    <div class="form-section-heading">Previous Call History</div>
+    <div>${callsHtml}</div>
+  `;
+
+  const callBtn = document.getElementById("btnAgentDetailCallNow");
+  if (callBtn) {
+    callBtn.style.display = (q.status === "pending" || q.status === "in_progress") ? "inline-flex" : "none";
+  }
+  openModal("modalAgentCustomerDetail");
+}
+
 async function loadAgentQueueFull() {
   try {
-    const data = await apiRequest(`/api/agent/queue?agent_id=${state.currentUser.id}&status=all`);
+    await syncCampaignDropdowns();
+    const campQ = state.agentQueueCampaignId ? `&campaign_id=${state.agentQueueCampaignId}` : "";
+    const statusQ = state.agentQueueStatusFilter || "all";
+    const data = await apiRequest(`/api/agent/queue?agent_id=${state.currentUser.id}&status=${statusQ}${campQ}`);
     const queue = data.queue || [];
     const tbody = document.getElementById("agentFullQueueTbody");
 
     if (!queue.length) {
-      tbody.innerHTML = `<tr><td colspan="8" class="empty-state">No customers assigned to you in this campaign yet.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8" class="empty-state">No customers match your current queue filters.</td></tr>`;
       return;
     }
 
@@ -1277,14 +1712,21 @@ async function loadAgentQueueFull() {
         <td>#${q.queue_position}</td>
         <td>
           <strong>${escapeHtml(q.customer_name)}</strong>
-          <div style="font-size:0.72rem; color:var(--color-text-muted);">${escapeHtml(q.marital || "")} &bull; ${escapeHtml(q.education || "")}</div>
+          <div style="font-size:0.73rem; color:var(--color-text-muted);">${escapeHtml(q.customer_phone)}</div>
         </td>
-        <td>${escapeHtml(q.customer_phone)}</td>
-        <td>${q.age} yrs, ${escapeHtml(q.job)}</td>
-        <td>H: ${escapeHtml(q.housing_loan)} | L: ${escapeHtml(q.personal_loan)}</td>
+        <td><span class="badge badge-info">${escapeHtml(q.campaign_name || `Campaign #${q.campaign_id}`)}</span></td>
+        <td>
+          <div>${q.age} yrs, ${escapeHtml(q.job)}</div>
+          <div style="font-size:0.72rem; color:var(--color-text-muted);">H: ${escapeHtml(q.housing_loan)} | L: ${escapeHtml(q.personal_loan)}</div>
+        </td>
         <td><strong>${q.subscription_percentage ?? "--"}%</strong></td>
         <td><span class="badge ${q.priority === "High" ? "badge-high" : q.priority === "Medium" ? "badge-med" : "badge-low"}">${escapeHtml(q.priority)}</span></td>
         <td>
+          <span class="badge ${statusBadgeClass(q.call_status)}">${escapeHtml(q.call_status || "Not Called")}</span>
+          ${q.next_followup ? `<div style="font-size:0.71rem; color:var(--color-warning); margin-top:0.2rem;">CB: ${new Date(q.next_followup.scheduled_date).toLocaleDateString()}</div>` : ""}
+        </td>
+        <td style="white-space:nowrap;">
+          <button class="btn btn-sm btn-outline" onclick='openAgentCustomerDetail(${JSON.stringify(q).replace(/'/g, "&#39;")})'>Details</button>
           ${q.status === "pending" || q.status === "in_progress" ? `
             <button class="btn btn-sm btn-primary" onclick='initiateCallModal(${JSON.stringify(q).replace(/'/g, "&#39;")})'>
               Call Now
@@ -1307,7 +1749,7 @@ async function loadAgentCallHistory() {
     const tbody = document.getElementById("agentHistoryTbody");
 
     if (!calls.length) {
-      tbody.innerHTML = `<tr><td colspan="7" class="empty-state">You have not completed any calls yet today.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8" class="empty-state">You have not completed any calls yet today.</td></tr>`;
       return;
     }
 
@@ -1315,6 +1757,7 @@ async function loadAgentCallHistory() {
       <tr>
         <td>#${c.id}</td>
         <td><strong>${escapeHtml(c.customer_name)}</strong></td>
+        <td><span class="badge badge-info">${escapeHtml(c.campaign_name || `Campaign #${c.campaign_id || "--"}`)}</span></td>
         <td>${escapeHtml(c.customer_phone)}</td>
         <td><span class="badge ${statusBadgeClass(c.call_outcome)}">${escapeHtml(c.call_outcome)}</span></td>
         <td>${c.duration_seconds} sec</td>
@@ -1334,7 +1777,7 @@ async function loadAgentFollowups() {
     const tbody = document.getElementById("agentFollowupsTbody");
 
     if (!followups.length) {
-      tbody.innerHTML = `<tr><td colspan="7" class="empty-state">No scheduled follow-up callbacks for your queue.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="8" class="empty-state">No scheduled follow-up callbacks for your queue.</td></tr>`;
       return;
     }
 
@@ -1342,6 +1785,7 @@ async function loadAgentFollowups() {
       <tr>
         <td>#${f.id}</td>
         <td><strong>${escapeHtml(f.customer_name)}</strong></td>
+        <td><span class="badge badge-info">${escapeHtml(f.campaign_name || `Campaign #${f.campaign_id || "--"}`)}</span></td>
         <td>${escapeHtml(f.customer_phone)}</td>
         <td><strong>${f.scheduled_date ? new Date(f.scheduled_date).toLocaleString() : "--"}</strong></td>
         <td style="font-size: 0.82rem;">${escapeHtml(f.notes || "--")}</td>
@@ -1385,9 +1829,22 @@ function initiateCallModal(customer) {
   document.getElementById("callModalCampaignId").value = customer.campaign_id || state.activeCampaignId || 1;
 
   document.getElementById("callModalProfileDetails").innerHTML = `
-    <span>${customer.age ? `${customer.age} yrs, ${escapeHtml(customer.job || "Client")}` : "Demographics verified"}</span>
-    <span class="badge ${customer.priority === "High" ? "badge-high" : "badge-med"}">${escapeHtml(customer.priority || "Medium")} Propensity (${customer.subscription_percentage || 50}%)</span>
+    <span>${customer.age ? `${customer.age} yrs, ${escapeHtml(customer.job || "Client")}` : "Demographics verified"} &bull; <strong>${escapeHtml(customer.campaign_name || `Campaign #${customer.campaign_id || 1}`)}</strong></span>
+    <span class="badge ${customer.priority === "High" ? "badge-high" : customer.priority === "Low" ? "badge-low" : "badge-med"}">${escapeHtml(customer.priority || "Medium")} Propensity (${customer.subscription_percentage ?? 50}%)</span>
   `;
+
+  const snippetEl = document.getElementById("callModalHistorySnippet");
+  if (snippetEl) {
+    const prev = customer.previous_calls || [];
+    if (prev.length) {
+      const last = prev[0];
+      snippetEl.textContent = `Last call: ${last.call_outcome} (${last.called_at ? new Date(last.called_at).toLocaleDateString() : "--"}) — ${last.remarks || "No notes"}`;
+    } else if (customer.followup_notes) {
+      snippetEl.textContent = `Follow-up note: ${customer.followup_notes}`;
+    } else {
+      snippetEl.textContent = "No prior call history.";
+    }
+  }
 
   document.querySelectorAll("input[name='callOutcomeRadio']").forEach(r => r.checked = false);
   document.getElementById("callModalRemarks").value = "";
@@ -1509,7 +1966,10 @@ async function generateWorkloadPreview() {
     document.getElementById("distributionPreviewContainer").style.display = "block";
     document.getElementById("btnCommitDistribution").disabled = (preview.total_to_assign === 0);
 
-    showToast(`Simulation complete: ${preview.total_to_assign} leads to distribute.`);
+    const mlNote = preview.predictions_to_generate > 0
+      ? ` (${preview.predictions_to_generate} unpredicted will be scored by XGBoost ML)`
+      : "";
+    showToast(`Simulation complete: ${preview.total_to_assign} leads to distribute${mlNote}.`);
   } catch (err) {
     // Handled in apiRequest
   }
@@ -1528,7 +1988,7 @@ async function commitWorkloadDistribution() {
       }
     });
 
-    showToast(`Successfully created ${data.data.total_assignments_created} assignments!`);
+    showToast(data.message || `Successfully created ${data.data.total_assignments_created} assignments!`);
     closeModal("modalDistribute");
     state.activeCampaignId = parseInt(campId, 10);
     setAgentManagementTab("assignments", true);
@@ -1579,6 +2039,12 @@ function setupEventListeners() {
   const btnCardCust = document.getElementById("btnCardManageCustomers");
   if (btnCardCust) btnCardCust.addEventListener("click", () => navigateToView("customers"));
 
+  const btnOverScoreAssign = document.getElementById("btnOverviewScoreAssignUnassigned");
+  if (btnOverScoreAssign) btnOverScoreAssign.addEventListener("click", () => scoreAndAssignUnassignedAction());
+
+  const btnCustScoreAssign = document.getElementById("btnScoreAssignUnassigned");
+  if (btnCustScoreAssign) btnCustScoreAssign.addEventListener("click", () => scoreAndAssignUnassignedAction());
+
   const overviewCampSelect = document.getElementById("overviewCampaignFilter");
   if (overviewCampSelect) {
     overviewCampSelect.addEventListener("change", (e) => {
@@ -1603,19 +2069,24 @@ function setupEventListeners() {
     });
   });
 
-  // New Campaign Modal
+  // New / Edit Campaign Modal
   const btnNewCamp = document.getElementById("btnOpenNewCampaignModal");
-  if (btnNewCamp) btnNewCamp.addEventListener("click", () => openModal("modalNewCampaign"));
+  if (btnNewCamp) btnNewCamp.addEventListener("click", openNewCampaignModal);
   const btnNewCamp2 = document.getElementById("btnOpenNewCampaignModal2");
-  if (btnNewCamp2) btnNewCamp2.addEventListener("click", () => openModal("modalNewCampaign"));
+  if (btnNewCamp2) btnNewCamp2.addEventListener("click", openNewCampaignModal);
 
   document.getElementById("btnCloseNewCampaignModal").addEventListener("click", () => closeModal("modalNewCampaign"));
   document.getElementById("btnCancelNewCampaignModal").addEventListener("click", () => closeModal("modalNewCampaign"));
 
   document.getElementById("btnSubmitNewCampaign").addEventListener("click", async () => {
+    const editId = document.getElementById("editCampId").value;
     const name = document.getElementById("newCampName").value.trim();
+    const product = document.getElementById("newCampProduct").value.trim() || "Term Deposit";
     const desc = document.getElementById("newCampDescription").value.trim();
+    const start_date = document.getElementById("newCampStartDate").value || null;
+    const end_date = document.getElementById("newCampEndDate").value || null;
     const target = document.getElementById("newCampTarget").value;
+    const status = document.getElementById("newCampStatus").value || "active";
 
     if (!name) {
       showToast("Please enter a campaign name.", "error");
@@ -1623,17 +2094,80 @@ function setupEventListeners() {
     }
 
     try {
-      await apiRequest("/api/campaigns", {
-        method: "POST",
-        body: { name, description: desc, target_calls: parseInt(target, 10) || 50 }
-      });
-      showToast("Campaign draft created!");
-      document.getElementById("newCampName").value = "";
-      document.getElementById("newCampDescription").value = "";
+      if (editId) {
+        await apiRequest(`/api/campaigns/${editId}`, {
+          method: "PUT",
+          body: {
+            name,
+            product,
+            description: desc,
+            start_date,
+            end_date,
+            target_calls: parseInt(target, 10) || 50
+          }
+        });
+        showToast("Campaign updated successfully!");
+      } else {
+        const res = await apiRequest("/api/campaigns", {
+          method: "POST",
+          body: {
+            name,
+            product,
+            description: desc,
+            start_date,
+            end_date,
+            target_calls: parseInt(target, 10) || 50,
+            status
+          }
+        });
+        if (res.campaign && res.campaign.status === "active") {
+          state.activeCampaignId = res.campaign.id;
+        }
+        showToast(res.message || "Campaign created!");
+      }
       closeModal("modalNewCampaign");
+      await syncCampaignDropdowns();
       loadViewData(state.activeView);
     } catch (err) {}
   });
+
+  // Campaign Performance & Reassign & Agent Detail Modals
+  document.getElementById("btnCloseCampaignPerfModal").addEventListener("click", () => closeModal("modalCampaignPerformance"));
+  document.getElementById("btnCloseCampaignPerfFooter").addEventListener("click", () => closeModal("modalCampaignPerformance"));
+  document.getElementById("btnCloseReassignModal").addEventListener("click", () => closeModal("modalReassignCustomer"));
+  document.getElementById("btnCancelReassignModal").addEventListener("click", () => closeModal("modalReassignCustomer"));
+  document.getElementById("btnConfirmReassign").addEventListener("click", confirmManualReassign);
+
+  document.getElementById("btnCloseAgentDetailModal").addEventListener("click", () => closeModal("modalAgentCustomerDetail"));
+  document.getElementById("btnCloseAgentDetailFooter").addEventListener("click", () => closeModal("modalAgentCustomerDetail"));
+  document.getElementById("btnAgentDetailCallNow").addEventListener("click", () => {
+    const q = state.agentDetailCustomer;
+    closeModal("modalAgentCustomerDetail");
+    if (q) initiateCallModal(q);
+  });
+
+  const assignCampFilter = document.getElementById("assignmentsCampaignFilter");
+  if (assignCampFilter) {
+    assignCampFilter.addEventListener("change", (e) => {
+      state.assignmentsCampaignId = e.target.value;
+      loadAssignments();
+    });
+  }
+
+  const agQueueCampFilter = document.getElementById("agentQueueCampaignFilter");
+  if (agQueueCampFilter) {
+    agQueueCampFilter.addEventListener("change", (e) => {
+      state.agentQueueCampaignId = e.target.value;
+      loadAgentQueueFull();
+    });
+  }
+  const agQueueStatusFilter = document.getElementById("agentQueueStatusFilter");
+  if (agQueueStatusFilter) {
+    agQueueStatusFilter.addEventListener("change", (e) => {
+      state.agentQueueStatusFilter = e.target.value;
+      loadAgentQueueFull();
+    });
+  }
 
   // Workload Distribution Modal
   const btnOpenDist = document.getElementById("btnOpenDistributeModal");
@@ -1772,14 +2306,17 @@ function setupEventListeners() {
       });
     }
   };
+  bindFilter("filterCustCampaign", "campaign_id");
   bindFilter("filterCustJob", "job");
   bindFilter("filterCustEducation", "education");
   bindFilter("filterCustHousing", "housing");
   bindFilter("filterCustStatus", "status");
 
   document.getElementById("btnClearCustomerFilters").addEventListener("click", () => {
-    state.customerFilters = { search: "", job: "", education: "", housing: "", status: "" };
+    state.customerFilters = { search: "", campaign_id: "", job: "", education: "", housing: "", status: "" };
     document.getElementById("inputCustomerSearch").value = "";
+    const fCamp = document.getElementById("filterCustCampaign");
+    if (fCamp) fCamp.value = "";
     document.getElementById("filterCustJob").value = "";
     document.getElementById("filterCustEducation").value = "";
     document.getElementById("filterCustHousing").value = "";
@@ -1827,6 +2364,28 @@ function setupEventListeners() {
 // CHART.JS VISUALIZATION CONTROLLERS
 // ============================================================================
 
+function formatChartCampaignLabel(name, id, hasDuplicateName) {
+  const fullName = hasDuplicateName ? `${name} (#${id})` : name;
+  if (fullName.length <= 24) return fullName;
+
+  // Wrap long campaign names at word boundaries so full names display clearly on Y-axis without truncation
+  const words = fullName.split(/\s+/);
+  const lines = [];
+  let current = "";
+  for (const word of words) {
+    if (!current) {
+      current = word;
+    } else if ((current + " " + word).length <= 24) {
+      current += " " + word;
+    } else {
+      lines.push(current);
+      current = word;
+    }
+  }
+  if (current) lines.push(current);
+  return lines.length > 1 ? lines : fullName;
+}
+
 function renderCampaignPerformanceChart(campaigns) {
   const ctx = document.getElementById("chartCampaignPerformance");
   if (!ctx) return;
@@ -1835,39 +2394,120 @@ function renderCampaignPerformanceChart(campaigns) {
     state.charts.campaignPerf.destroy();
   }
 
-  const slice = campaigns.slice(0, 5);
-  const labels = slice.map(c => c.name.length > 16 ? c.name.slice(0, 15) + "…" : c.name);
-  const callsData = slice.map(c => c.calls_completed);
-  const subsData = slice.map(c => c.subscriptions);
+  const validCampaigns = Array.isArray(campaigns) ? campaigns.filter(Boolean) : [];
+  const withActivity = validCampaigns.filter(
+    c => Number(c.completed_calls ?? c.calls_completed ?? 0) > 0 || Number(c.successful_subscriptions ?? c.subscriptions ?? 0) > 0
+  );
+  const slice = (withActivity.length ? withActivity : validCampaigns).slice(0, 6);
+
+  // Dynamically adjust chart wrapper height based on number of displayed campaigns
+  const wrapper = ctx.parentElement;
+  if (wrapper) {
+    const rowCount = Math.max(1, slice.length);
+    const dynamicHeight = Math.max(240, rowCount * 54 + 64);
+    wrapper.style.height = `${dynamicHeight}px`;
+  }
+
+  // Detect duplicate campaign names in the visible slice so each row is uniquely labeled
+  const nameCounts = {};
+  slice.forEach(c => {
+    const nm = (c.name || `Campaign #${c.id}`).trim();
+    nameCounts[nm] = (nameCounts[nm] || 0) + 1;
+  });
+
+  const labels = slice.length
+    ? slice.map(c => {
+        const nm = (c.name || `Campaign #${c.id}`).trim();
+        return formatChartCampaignLabel(nm, c.id, nameCounts[nm] > 1);
+      })
+    : ["No Campaigns"];
+
+  const callsData = slice.length
+    ? slice.map(c => Math.max(0, Number(c.completed_calls ?? c.calls_completed ?? 0) || 0))
+    : [0];
+  const subsData = slice.length
+    ? slice.map(c => Math.max(0, Number(c.successful_subscriptions ?? c.subscriptions ?? 0) || 0))
+    : [0];
+
+  const maxValue = Math.max(0, ...callsData, ...subsData);
 
   state.charts.campaignPerf = new Chart(ctx, {
     type: "bar",
     data: {
-      labels: labels.length ? labels : ["No Campaigns"],
+      labels: labels,
       datasets: [
         {
-          label: "Calls Completed",
-          data: callsData.length ? callsData : [0],
+          label: "Completed Calls",
+          data: callsData,
           backgroundColor: "#1e40af",
-          borderRadius: 6
+          borderRadius: 5,
+          barPercentage: 0.78,
+          categoryPercentage: 0.76,
+          maxBarThickness: 18
         },
         {
           label: "Subscriptions",
-          data: subsData.length ? subsData : [0],
-          backgroundColor: "#0d9488",
-          borderRadius: 6
+          data: subsData,
+          backgroundColor: "#10b981",
+          borderRadius: 5,
+          barPercentage: 0.78,
+          categoryPercentage: 0.76,
+          maxBarThickness: 18
         }
       ]
     },
     options: {
+      indexAxis: "y",
       responsive: true,
       maintainAspectRatio: false,
+      resizeDelay: 100,
+      interaction: {
+        mode: "index",
+        axis: "y",
+        intersect: false
+      },
       plugins: {
-        legend: { position: "top", labels: { boxWidth: 12, font: { size: 11, family: "Inter" } } }
+        legend: {
+          position: "top",
+          labels: { boxWidth: 12, font: { size: 11, family: "Inter" } }
+        },
+        tooltip: {
+          callbacks: {
+            title: (items) => {
+              if (!items.length || !slice[items[0].dataIndex]) return items[0]?.label || "";
+              const camp = slice[items[0].dataIndex];
+              return `${camp.name} (#${camp.id})`;
+            },
+            label: (context) => {
+              const val = context.parsed.x ?? 0;
+              return ` ${context.dataset.label}: ${val}`;
+            },
+            afterBody: (items) => {
+              if (!items.length || !slice[items[0].dataIndex]) return "";
+              const camp = slice[items[0].dataIndex];
+              const rate = Number(camp.conversion_rate ?? 0);
+              return `Conversion Rate: ${rate}%`;
+            }
+          }
+        }
       },
       scales: {
-        y: { beginAtZero: true, ticks: { precision: 0, font: { size: 11, family: "Inter" } }, grid: { color: "#f1f5f9" } },
-        x: { grid: { display: false }, ticks: { font: { size: 11, family: "Inter" } } }
+        x: {
+          beginAtZero: true,
+          suggestedMax: maxValue > 0 ? undefined : 5,
+          ticks: {
+            precision: 0,
+            font: { size: 11, family: "Inter" }
+          },
+          grid: { color: "#f1f5f9" }
+        },
+        y: {
+          grid: { display: false },
+          ticks: {
+            autoSkip: false,
+            font: { size: 11, family: "Inter" }
+          }
+        }
       }
     }
   });

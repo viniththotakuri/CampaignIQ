@@ -258,9 +258,9 @@
 
             <div class="kpi-card">
               <div>
-                <div class="kpi-label">High-Priority Leads</div>
+                <div class="kpi-label">Total Predictions</div>
                 <div class="kpi-value" id="kpiHighPriorityLeads">--</div>
-                <div class="kpi-subtext" id="kpiHighPrioritySub">-- uncontacted remaining</div>
+                <div class="kpi-subtext" id="kpiHighPrioritySub">High: -- | Med: -- | Low: --</div>
               </div>
               <div class="kpi-icon-badge rose">
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
@@ -271,7 +271,7 @@
               <div>
                 <div class="kpi-label">Assigned Customers</div>
                 <div class="kpi-value" id="kpiAssignedCustomers">--</div>
-                <div class="kpi-subtext" id="kpiAssignedSub">-- pending in queues</div>
+                <div class="kpi-subtext" id="kpiAssignedSub">-- unassigned | -- pending</div>
               </div>
               <div class="kpi-icon-badge blue">
                 <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="8.5" cy="7" r="4"></circle><polyline points="17 11 19 13 23 9"></polyline></svg>
@@ -348,6 +348,9 @@
                   <h3 class="card-title">Customer Pool Summary</h3>
                   <div class="card-subtitle">Live database segmentation & campaign readiness</div>
                 </div>
+                <button class="btn btn-outline btn-sm" id="btnOverviewScoreAssignUnassigned" style="display: none;">
+                  Score &amp; Assign Unassigned
+                </button>
                 <button class="btn btn-primary btn-sm" id="btnCardManageCustomers">
                   Manage Customers
                 </button>
@@ -391,6 +394,20 @@
                   <p>Loading operational alerts...</p>
                 </div>
               </div>
+            </div>
+          </div>
+
+          <!-- Agent Workload & Capacity Snapshot -->
+          <div class="card" style="margin-bottom: 1.5rem;">
+            <div class="card-header">
+              <div>
+                <h3 class="card-title">Agent Workload & Capacity</h3>
+                <div class="card-subtitle">Live balanced workload across calling agents</div>
+              </div>
+              <button class="btn btn-outline btn-sm" onclick="navigateToView('agents')">Manage Workload</button>
+            </div>
+            <div class="workload-strip-grid" id="dashboardAgentWorkloadStrip" style="margin-bottom: 0;">
+              <div class="empty-state" style="padding: 1rem;">Loading agent workload...</div>
             </div>
           </div>
 
@@ -464,6 +481,9 @@
               <p style="font-size: 0.82rem; color: var(--color-text-secondary); margin-top: 0.2rem;">Add, edit, validate, and bulk-import bank customer profiles ready for ML campaign scoring</p>
             </div>
             <div class="filter-group" style="flex-wrap: wrap;">
+              <button class="btn btn-outline" id="btnScoreAssignUnassigned">
+                Score &amp; Assign Unassigned
+              </button>
               <button class="btn btn-outline" id="btnDownloadCsvTemplate">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
                 Download CSV Template
@@ -482,6 +502,9 @@
           <div class="customer-filters-card">
             <div class="customer-filter-inputs">
               <input type="text" id="inputCustomerSearch" class="form-control search-input" placeholder="Search ID, name, phone, or job...">
+              <select class="form-control" id="filterCustCampaign">
+                <option value="">All Campaigns</option>
+              </select>
               <select class="form-control" id="filterCustJob">
                 <option value="">All Jobs</option>
                 <option value="admin.">admin.</option>
@@ -537,11 +560,11 @@
                   <tr>
                     <th>Customer ID</th>
                     <th>Customer Name</th>
-                    <th>Age</th>
-                    <th>Job</th>
+                    <th>Age & Job</th>
                     <th>Contact</th>
+                    <th>Campaign</th>
                     <th>Loans</th>
-                    <th>Customer Status</th>
+                    <th>Priority & Status</th>
                     <th style="text-align: right;">Actions</th>
                   </tr>
                 </thead>
@@ -587,12 +610,12 @@
                 <thead>
                   <tr>
                     <th>ID</th>
-                    <th>Campaign</th>
-                    <th>Target Calls</th>
+                    <th>Campaign & Product</th>
+                    <th>Schedule</th>
                     <th>Status</th>
-                    <th>Prioritized Pool</th>
+                    <th>Customers / Predicted</th>
                     <th>High / Med / Low</th>
-                    <th>Created</th>
+                    <th>Calls & Conversion</th>
                     <th>Actions</th>
                   </tr>
                 </thead>
@@ -637,8 +660,8 @@
                     <th>Phone</th>
                     <th>Subscription Probability</th>
                     <th>Priority</th>
-                    <th>ML Model Used</th>
-                    <th>Scenario</th>
+                    <th>Assigned Agent</th>
+                    <th>ML Model & Scenario</th>
                   </tr>
                 </thead>
                 <tbody id="prioritizedCustomersTbody">
@@ -688,12 +711,12 @@
                     <tr>
                       <th>Agent Name</th>
                       <th>Username</th>
-                      <th>Email</th>
+                      <th>Active Workload / Capacity</th>
                       <th>Pending Queue</th>
                       <th>Calls Completed</th>
                       <th>Subscriptions</th>
                       <th>Conversion Rate</th>
-                      <th>Status</th>
+                      <th>Status & Action</th>
                     </tr>
                   </thead>
                   <tbody id="agentsListTbody">
@@ -706,12 +729,19 @@
 
           <!-- Subtab 2: Workload Assignments -->
           <div class="subtab-panel" id="agentTabAssignments">
+            <div class="filter-bar" style="margin-bottom: 1rem;">
+              <div style="font-size: 0.85rem; color: var(--color-text-secondary);">Filter assignments and view agent-wise capacity by campaign</div>
+              <select class="form-control" id="assignmentsCampaignFilter" style="width: 260px; height: 38px; padding: 0.35rem 0.75rem;">
+                <option value="">All Campaigns</option>
+              </select>
+            </div>
+
             <div class="kpi-grid" style="margin-bottom: 1.25rem;">
               <div class="kpi-card">
                 <div>
-                  <div class="kpi-label">Assigned Workload</div>
+                  <div class="kpi-label">Total Assigned</div>
                   <div class="kpi-value" id="kpiAssignmentsTotal">--</div>
-                  <div class="kpi-subtext">Total active assignments</div>
+                  <div class="kpi-subtext">Assignments in view</div>
                 </div>
               </div>
               <div class="kpi-card">
@@ -728,7 +758,16 @@
                   <div class="kpi-subtext">Finished interactions</div>
                 </div>
               </div>
+              <div class="kpi-card">
+                <div>
+                  <div class="kpi-label">Awaiting Assignment</div>
+                  <div class="kpi-value" id="kpiAssignmentsAwaiting">--</div>
+                  <div class="kpi-subtext">Predicted leads unassigned</div>
+                </div>
+              </div>
             </div>
+
+            <div class="workload-strip-grid" id="assignmentWorkloadStrip"></div>
 
             <div class="card">
               <div class="table-container">
@@ -737,11 +776,12 @@
                     <tr>
                       <th>ID</th>
                       <th>Customer Name</th>
-                      <th>Phone</th>
+                      <th>Campaign</th>
                       <th>Assigned Agent</th>
                       <th>Priority</th>
                       <th>Status</th>
                       <th>Assigned At</th>
+                      <th>Actions</th>
                     </tr>
                   </thead>
                   <tbody id="assignmentsListTbody">
@@ -871,6 +911,7 @@
               </div>
               <div class="next-call-name" id="nextCallName">Loading recommendation...</div>
               <div class="next-call-details">
+                <span id="nextCallCampaign" class="badge badge-info" style="background: rgba(255,255,255,0.2); color: #fff; border-color: rgba(255,255,255,0.35);">Campaign: --</span>
                 <span id="nextCallPhone">Phone: --</span>
                 <span id="nextCallDemographics">--</span>
                 <span id="nextCallPropensity">Propensity: --</span>
@@ -957,12 +998,12 @@
               <table class="data-table">
                 <thead>
                   <tr>
-                    <th>Position</th>
+                    <th>Pos</th>
                     <th>Customer Name</th>
-                    <th>Phone</th>
-                    <th>Job & Age</th>
-                    <th>Propensity Score</th>
+                    <th>Campaign</th>
+                    <th>Propensity</th>
                     <th>Priority</th>
+                    <th>Call & Follow-up Status</th>
                     <th>Actions</th>
                   </tr>
                 </thead>
@@ -984,6 +1025,17 @@
               <h2 style="font-size: 1.15rem; font-weight: 700;">My Assigned Calling Queue</h2>
               <p style="font-size: 0.82rem; color: var(--color-text-secondary);">Full queue ordered with High Priority customers first</p>
             </div>
+            <div class="filter-group">
+              <select class="form-control" id="agentQueueCampaignFilter" style="width: 220px; height: 38px; padding: 0.35rem 0.75rem;">
+                <option value="">All Campaigns</option>
+              </select>
+              <select class="form-control" id="agentQueueStatusFilter" style="width: 160px; height: 38px; padding: 0.35rem 0.75rem;">
+                <option value="all">All Statuses</option>
+                <option value="pending">Pending</option>
+                <option value="in_progress">In Progress</option>
+                <option value="completed">Completed</option>
+              </select>
+            </div>
           </div>
 
           <div class="card">
@@ -991,13 +1043,13 @@
               <table class="data-table">
                 <thead>
                   <tr>
-                    <th>Position</th>
-                    <th>Customer Name</th>
-                    <th>Phone</th>
-                    <th>Age & Job</th>
-                    <th>Loans</th>
-                    <th>Subscription Propensity</th>
+                    <th>Pos</th>
+                    <th>Customer & Contact</th>
+                    <th>Campaign</th>
+                    <th>Demographics</th>
+                    <th>Probability</th>
                     <th>Priority</th>
+                    <th>Call Status & Follow-up</th>
                     <th>Actions</th>
                   </tr>
                 </thead>
@@ -1027,6 +1079,7 @@
                   <tr>
                     <th>Call ID</th>
                     <th>Customer Name</th>
+                    <th>Campaign</th>
                     <th>Phone</th>
                     <th>Outcome</th>
                     <th>Duration</th>
@@ -1060,6 +1113,7 @@
                   <tr>
                     <th>ID</th>
                     <th>Customer Name</th>
+                    <th>Campaign</th>
                     <th>Phone</th>
                     <th>Scheduled Date</th>
                     <th>Notes</th>
@@ -1142,10 +1196,11 @@
 
         <div style="background-color: var(--color-background); border-radius: var(--radius-md); padding: 0.75rem 1rem; margin-bottom: 1.25rem;">
           <div style="font-size: 0.8rem; font-weight: 600; color: var(--color-text-secondary); text-transform: uppercase;">Customer Intelligence Profile</div>
-          <div style="display: flex; justify-content: space-between; font-size: 0.85rem; margin-top: 0.35rem;" id="callModalProfileDetails">
+          <div style="display: flex; justify-content: space-between; font-size: 0.85rem; margin-top: 0.35rem; flex-wrap: wrap; gap: 0.4rem;" id="callModalProfileDetails">
             <span>Age: 25 | Student</span>
             <span class="badge badge-high">High Propensity (93%)</span>
           </div>
+          <div id="callModalHistorySnippet" style="margin-top: 0.5rem; font-size: 0.78rem; color: var(--color-text-secondary);"></div>
         </div>
 
         <div class="form-group">
@@ -1204,35 +1259,60 @@
   </div>
 
   <!-- ==========================================================================
-       MODAL 2: CREATE NEW CAMPAIGN
+       MODAL 2: CREATE / EDIT CAMPAIGN
        ========================================================================== -->
   <div class="modal-overlay" id="modalNewCampaign">
     <div class="modal">
       <div class="modal-header">
-        <h3 class="modal-title">Create Telemarketing Campaign</h3>
+        <h3 class="modal-title" id="campaignModalTitle">Create Telemarketing Campaign</h3>
         <button class="close-btn" id="btnCloseNewCampaignModal">&times;</button>
       </div>
       <div class="modal-body">
-        
-        <div class="form-group">
-          <label class="form-label" for="newCampName">Campaign Name *</label>
-          <input type="text" class="form-control" id="newCampName" placeholder="e.g. Q4 High-Propensity Term Deposit Drive">
+        <input type="hidden" id="editCampId">
+
+        <div class="form-grid-2">
+          <div class="form-group">
+            <label class="form-label" for="newCampName">Campaign Name *</label>
+            <input type="text" class="form-control" id="newCampName" placeholder="e.g. December Term Deposit Campaign">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="newCampProduct">Banking Product *</label>
+            <input type="text" class="form-control" id="newCampProduct" value="Term Deposit" placeholder="e.g. Term Deposit">
+          </div>
         </div>
 
         <div class="form-group">
           <label class="form-label" for="newCampDescription">Description / Objective</label>
-          <textarea class="form-control" id="newCampDescription" placeholder="Targeting term deposit clients using XGBoost ML prioritization..."></textarea>
+          <textarea class="form-control" id="newCampDescription" placeholder="Promote term deposits to eligible banking customers..."></textarea>
         </div>
 
-        <div class="form-group">
-          <label class="form-label" for="newCampTarget">Target Calls Quota</label>
-          <input type="number" class="form-control" id="newCampTarget" value="50" min="1">
+        <div class="form-grid-3">
+          <div class="form-group">
+            <label class="form-label" for="newCampStartDate">Start Date</label>
+            <input type="date" class="form-control" id="newCampStartDate">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="newCampEndDate">End Date</label>
+            <input type="date" class="form-control" id="newCampEndDate">
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="newCampTarget">Target Calls Quota</label>
+            <input type="number" class="form-control" id="newCampTarget" value="50" min="1">
+          </div>
+        </div>
+
+        <div class="form-group" id="groupCampInitialStatus">
+          <label class="form-label" for="newCampStatus">Initial Lifecycle Status</label>
+          <select class="form-control" id="newCampStatus">
+            <option value="active">Active (Ready for Customers & Predictions)</option>
+            <option value="created">Created (Activate Later)</option>
+          </select>
         </div>
 
       </div>
       <div class="modal-footer">
         <button class="btn btn-outline" id="btnCancelNewCampaignModal">Cancel</button>
-        <button class="btn btn-primary" id="btnSubmitNewCampaign">Create Draft Campaign</button>
+        <button class="btn btn-primary" id="btnSubmitNewCampaign">Save Campaign</button>
       </div>
     </div>
   </div>
@@ -1351,6 +1431,14 @@
           <input type="hidden" id="custFormId">
 
           <div id="custFormAlert" style="display: none; background: var(--color-danger-light); border: 1px solid var(--color-danger-border); color: var(--color-danger); padding: 0.75rem 1rem; border-radius: var(--radius-md); font-size: 0.84rem; margin-bottom: 1rem;"></div>
+
+          <div id="custCampaignSelectGroup" style="background: var(--color-primary-light); border: 1px solid var(--color-primary-muted); border-radius: var(--radius-md); padding: 0.85rem 1rem; margin-bottom: 1rem;">
+            <label class="form-label" for="custCampaignId" style="color: var(--color-primary);">Select Active Campaign * (Auto-scores via XGBoost & assigns agent)</label>
+            <select class="form-control" id="custCampaignId" required>
+              <option value="">Select Active Campaign...</option>
+            </select>
+            <div class="field-error" id="errCustCampaignId"></div>
+          </div>
 
           <div class="form-section-heading">1. Personal & Contact Details (Required)</div>
           <div class="form-grid-3">
@@ -1610,6 +1698,13 @@
         <button class="close-btn" id="btnCloseImportCsvModal">&times;</button>
       </div>
       <div class="modal-body">
+        <div style="background: var(--color-primary-light); border: 1px solid var(--color-primary-muted); border-radius: var(--radius-md); padding: 0.85rem 1rem; margin-bottom: 1rem;">
+          <label class="form-label" for="csvImportCampaignId" style="color: var(--color-primary);">Select Active Campaign * (Auto-predicts & assigns imported customers)</label>
+          <select class="form-control" id="csvImportCampaignId" required>
+            <option value="">Select Active Campaign...</option>
+          </select>
+        </div>
+
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.85rem; flex-wrap: wrap; gap: 0.5rem;">
           <div style="font-size: 0.8rem; color: var(--color-text-secondary);">
             Required columns: <code>name, phone, age, job, marital, education, default, housing, loan</code>
@@ -1628,26 +1723,49 @@
           <div style="font-size: 0.78rem; color: var(--color-text-secondary); margin-top: 0.25rem;">Supported format: UTF-8 CSV matching CampaignIQ template</div>
         </div>
 
+        <div class="import-progress-banner" id="csvImportProgress">
+          <span class="spinner-inline spinner-dark"></span>
+          <span id="csvImportProgressText">Processing CSV records, running batch XGBoost predictions, and balancing agent assignments...</span>
+        </div>
+
         <div id="csvImportReportContainer" style="display: none;">
-          <div style="font-size: 0.88rem; font-weight: 700; color: var(--color-text-primary); margin-bottom: 0.4rem;">Import Summary Report</div>
-          <div class="import-report-grid">
+          <div style="font-size: 0.88rem; font-weight: 700; color: var(--color-text-primary); margin-bottom: 0.4rem;">Import, Prediction & Assignment Summary</div>
+          <div class="import-report-grid" style="grid-template-columns: repeat(4, minmax(0, 1fr));">
             <div class="import-stat-box">
               <div class="import-stat-num" id="impTotalRows">0</div>
-              <div class="import-stat-label">Total Rows</div>
+              <div class="import-stat-label">Total CSV Records</div>
             </div>
             <div class="import-stat-box" style="border-color: var(--color-success-border); background: var(--color-success-light);">
               <div class="import-stat-num" style="color: var(--color-success);" id="impSuccessCount">0</div>
-              <div class="import-stat-label">Successfully Imported</div>
+              <div class="import-stat-label">Imported Customers</div>
             </div>
             <div class="import-stat-box" style="border-color: var(--color-warning-border); background: var(--color-warning-light);">
               <div class="import-stat-num" style="color: var(--color-warning);" id="impDupCount">0</div>
-              <div class="import-stat-label">Duplicates Skipped</div>
+              <div class="import-stat-label">Duplicate Records</div>
             </div>
             <div class="import-stat-box" style="border-color: var(--color-danger-border); background: var(--color-danger-light);">
               <div class="import-stat-num" style="color: var(--color-danger);" id="impInvalidCount">0</div>
-              <div class="import-stat-label">Invalid Rows</div>
+              <div class="import-stat-label">Rejected Records</div>
+            </div>
+            <div class="import-stat-box" style="border-color: var(--color-primary-muted); background: var(--color-primary-light);">
+              <div class="import-stat-num" style="color: var(--color-primary);" id="impPredictedCount">0</div>
+              <div class="import-stat-label">Predicted Customers</div>
+            </div>
+            <div class="import-stat-box">
+              <div class="import-stat-num" id="impFailedPredCount">0</div>
+              <div class="import-stat-label">Failed Predictions</div>
+            </div>
+            <div class="import-stat-box" style="border-color: var(--color-success-border); background: var(--color-success-light);">
+              <div class="import-stat-num" style="color: var(--color-success);" id="impAssignedCount">0</div>
+              <div class="import-stat-label">Assigned to Agents</div>
+            </div>
+            <div class="import-stat-box">
+              <div class="import-stat-num" id="impAwaitingCount">0</div>
+              <div class="import-stat-label">Awaiting Assignment</div>
             </div>
           </div>
+
+          <div id="impAgentBreakdown" style="display: none; background: var(--color-background); border: 1px solid var(--color-border); border-radius: var(--radius-md); padding: 0.75rem 1rem; margin-bottom: 0.75rem; font-size: 0.8rem;"></div>
 
           <div id="impRejectedSection" style="display: none; margin-top: 0.75rem;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
@@ -1675,6 +1793,74 @@
       <div class="modal-footer">
         <button type="button" class="btn btn-outline" id="btnCancelImportCsvModal">Close</button>
         <button type="button" class="btn btn-primary" id="btnUploadCsvSubmit" disabled>Upload & Import CSV</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==========================================================================
+       MODAL 8B: AGENT CUSTOMER INTELLIGENCE DETAILS
+       ========================================================================== -->
+  <div class="modal-overlay" id="modalAgentCustomerDetail">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 class="modal-title" id="agentDetailCustName">Customer Details</h3>
+          <p style="font-size: 0.8rem; color: var(--color-text-secondary);" id="agentDetailCustSub">--</p>
+        </div>
+        <button class="close-btn" id="btnCloseAgentDetailModal">&times;</button>
+      </div>
+      <div class="modal-body" id="agentCustomerDetailBody"></div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" id="btnCloseAgentDetailFooter">Close</button>
+        <button class="btn btn-primary" id="btnAgentDetailCallNow">Call Customer Now</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==========================================================================
+       MODAL 9: CAMPAIGN PERFORMANCE DETAILS
+       ========================================================================== -->
+  <div class="modal-overlay" id="modalCampaignPerformance">
+    <div class="modal modal-lg">
+      <div class="modal-header">
+        <div>
+          <h3 class="modal-title" id="perfCampTitle">Campaign Performance</h3>
+          <p style="font-size: 0.8rem; color: var(--color-text-secondary);" id="perfCampSub">--</p>
+        </div>
+        <button class="close-btn" id="btnCloseCampaignPerfModal">&times;</button>
+      </div>
+      <div class="modal-body" id="campaignPerformanceBody">
+        <!-- Populated dynamically -->
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" id="btnCloseCampaignPerfFooter">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==========================================================================
+       MODAL 10: MANUAL CUSTOMER REASSIGNMENT
+       ========================================================================== -->
+  <div class="modal-overlay" id="modalReassignCustomer">
+    <div class="modal" style="max-width: 460px;">
+      <div class="modal-header">
+        <h3 class="modal-title">Reassign Customer</h3>
+        <button class="close-btn" id="btnCloseReassignModal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="reassignAssignmentId">
+        <p style="font-size: 0.88rem; margin-bottom: 1rem;">
+          Customer: <strong id="reassignCustName">--</strong><br>
+          Current Agent: <span id="reassignCurrentAgent" style="color: var(--color-text-secondary);">--</span>
+        </p>
+        <div class="form-group">
+          <label class="form-label" for="reassignAgentSelect">Select Active Calling Agent *</label>
+          <select class="form-control" id="reassignAgentSelect"></select>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-outline" id="btnCancelReassignModal">Cancel</button>
+        <button class="btn btn-primary" id="btnConfirmReassign">Confirm Reassignment</button>
       </div>
     </div>
   </div>

@@ -12,7 +12,7 @@ Features:
 - Missingness-aware model selection (Original XGBoost vs Missingness-Aware V2)
 - Probability scoring and priority categorization (High, Medium, Low)
 """
-
+ 
 import pandas as pd
 import numpy as np
 
@@ -176,16 +176,16 @@ def choose_model(row_series):
     }
 
 
-def determine_priority(probability, threshold):
+def determine_priority(probability, threshold=None):
     """
     Categorizes customers into operational priority tiers for call center queues.
-    - High: High probability of conversion (>= 0.50 or >= validation threshold)
-    - Medium: Moderate potential (>= 0.20 and < 0.50)
-    - Low: Low propensity (< 0.20)
+    - High: >= 60% (>= 0.60)
+    - Medium: >= 30% and < 60% (>= 0.30 and < 0.60)
+    - Low: < 30% (< 0.30)
     """
-    if probability >= 0.50 or probability >= threshold:
+    if probability >= 0.60:
         return "High"
-    elif probability >= 0.20:
+    elif probability >= 0.30:
         return "Medium"
     else:
         return "Low"
@@ -222,13 +222,16 @@ def predict_single(customer_dict):
     }
 
 
-def batch_score_customers(customer_records, campaign_id=None):
+def batch_score_customers(customer_records, campaign_id=None, return_failures=False):
     """
-    Batches scoring across multiple customer database records.
-    Returns a list of prediction dictionaries ranked by priority and probability.
+    Batches scoring across multiple customer database records using vectorized
+    chunked inference grouped by missingness-aware model route, with safe
+    per-row fallback so individual malformed records never abort a batch.
+    Returns a list of prediction dictionaries ranked by priority and probability
+    (or (results, failures) if return_failures=True).
     """
     if not customer_records:
-        return []
+        return ([], []) if return_failures else []
 
     # Format customer records into dicts
     records_data = []
@@ -240,37 +243,67 @@ def batch_score_customers(customer_records, campaign_id=None):
 
     df_prepared = prepare_customer_data(records_data)
     results = []
+    failures = []
 
-    # Score each row using the adaptive router
+    # Group row indices by (model_name, scenario) so preprocessor/model run in vectorized batches
+    groups = {}
+    selections_by_idx = {}
     for idx, row in df_prepared.iterrows():
-        cust_id = customer_ids[idx]
-        try:
-            selection = choose_model(row)
-            model = selection["model"]
-            preprocessor = selection["preprocessor"]
+        selection = choose_model(row)
+        selections_by_idx[idx] = selection
+        key = (selection["model_name"], selection["scenario"])
+        groups.setdefault(key, []).append(idx)
 
-            # Single row DataFrame for transformation
-            row_df = pd.DataFrame([row])
-            processed = preprocessor.transform(row_df)
-            prob = float(model.predict_proba(processed)[0][1])
-            threshold = selection["threshold"]
-            outcome = int(prob >= threshold)
-            priority = determine_priority(prob, threshold)
+    def _build_pred_record(cust_id, selection, prob):
+        threshold = selection["threshold"]
+        outcome = int(prob >= threshold)
+        priority = determine_priority(prob, threshold)
+        return {
+            "customer_id": cust_id,
+            "campaign_id": campaign_id,
+            "model_used": selection["model_name"],
+            "scenario": selection["scenario"],
+            "subscription_probability": round(prob, 4),
+            "priority": priority,
+            "predicted_outcome": outcome,
+            "missing_features_count": selection["missing_count"]
+        }
 
-            results.append({
-                "customer_id": cust_id,
-                "campaign_id": campaign_id,
-                "model_used": selection["model_name"],
-                "scenario": selection["scenario"],
-                "subscription_probability": round(prob, 4),
-                "priority": priority,
-                "predicted_outcome": outcome,
-                "missing_features_count": selection["missing_count"]
-            })
-        except Exception as err:
-            import logging
-            logging.getLogger(__name__).warning(f"Failed to score customer ID {cust_id}: {err}")
-            continue
+    CHUNK_SIZE = 100
+    for key, idx_list in groups.items():
+        first_sel = selections_by_idx[idx_list[0]]
+        model = first_sel["model"]
+        preprocessor = first_sel["preprocessor"]
+
+        for start in range(0, len(idx_list), CHUNK_SIZE):
+            chunk_indices = idx_list[start:start + CHUNK_SIZE]
+            chunk_df = df_prepared.loc[chunk_indices]
+
+            try:
+                if model is None or preprocessor is None:
+                    raise RuntimeError(f"ML model or preprocessor for {first_sel['model_name']} is not loaded.")
+                processed = preprocessor.transform(chunk_df)
+                probs = model.predict_proba(processed)[:, 1]
+                for row_idx, prob in zip(chunk_indices, probs):
+                    cust_id = customer_ids[row_idx]
+                    sel = selections_by_idx[row_idx]
+                    results.append(_build_pred_record(cust_id, sel, float(prob)))
+            except Exception:
+                # Fallback to per-row scoring so valid rows in the chunk still succeed
+                for row_idx in chunk_indices:
+                    cust_id = customer_ids[row_idx]
+                    sel = selections_by_idx[row_idx]
+                    try:
+                        if sel["model"] is None or sel["preprocessor"] is None:
+                            raise RuntimeError(f"ML model or preprocessor for {sel['model_name']} is not loaded.")
+                        row_df = df_prepared.loc[[row_idx]]
+                        processed = sel["preprocessor"].transform(row_df)
+                        prob = float(sel["model"].predict_proba(processed)[0][1])
+                        results.append(_build_pred_record(cust_id, sel, prob))
+                    except Exception as err:
+                        import logging
+                        logging.getLogger(__name__).warning(f"Failed to score customer ID {cust_id}: {err}")
+                        failures.append({"customer_id": cust_id, "error": str(err)})
 
     # Sort results by probability descending (High priority calling queue)
     priority_order = {"High": 1, "Medium": 2, "Low": 3}
@@ -278,4 +311,6 @@ def batch_score_customers(customer_records, campaign_id=None):
         key=lambda r: (priority_order.get(r["priority"], 99), -r["subscription_probability"])
     )
 
+    if return_failures:
+        return results, failures
     return results

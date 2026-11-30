@@ -21,7 +21,9 @@ from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy.orm import Session
 from sqlalchemy import desc
 
-from models import Customer, Prediction, Assignment, CallLog, FollowUp, User
+from models import Customer, Campaign, Prediction, Assignment, CallLog, FollowUp, User
+from ml_engine import batch_score_customers
+from assignment_service import auto_assign_customers_for_campaign
 
 # ---------------------------------------------------------------------------
 # VALIDATION CONSTANTS (Aligned strictly with trained XGBoost preprocessor)
@@ -307,8 +309,8 @@ def find_duplicate_customer(
 
 def compute_customer_statuses(db: Session, customer_ids: List[int]) -> Dict[int, Dict[str, Any]]:
     """
-    Computes live operational status and latest ML priority for a batch of customer IDs
-    using CallLog, Assignment, and Prediction tables.
+    Computes live operational status, campaign context, and latest ML priority
+    for a batch of customer IDs using CallLog, Assignment, Prediction, and Campaign tables.
     """
     if not customer_ids:
         return {}
@@ -319,37 +321,59 @@ def compute_customer_statuses(db: Session, customer_ids: List[int]) -> Dict[int,
             "latest_priority": None,
             "latest_probability": None,
             "assigned_agent_name": None,
+            "campaign_id": None,
+            "campaign_name": None,
             "pending_followups": 0,
             "calls_count": 0
         }
         for cid in customer_ids
     }
 
+    # Seed campaign context from Customer.campaign_id if present
+    cust_camps = (
+        db.query(Customer.id, Customer.campaign_id, Campaign.name)
+        .outerjoin(Campaign, Customer.campaign_id == Campaign.id)
+        .filter(Customer.id.in_(customer_ids))
+        .all()
+    )
+    for cid, camp_id, camp_name in cust_camps:
+        if camp_id:
+            status_map[cid]["campaign_id"] = camp_id
+            status_map[cid]["campaign_name"] = camp_name
+
     # Call logs (latest per customer)
     calls = (
-        db.query(CallLog)
+        db.query(CallLog, Campaign.name)
+        .outerjoin(Campaign, CallLog.campaign_id == Campaign.id)
         .filter(CallLog.customer_id.in_(customer_ids))
         .order_by(desc(CallLog.called_at), desc(CallLog.id))
         .all()
     )
-    for log in calls:
+    for log, camp_name in calls:
         entry = status_map[log.customer_id]
         entry["calls_count"] += 1
         if entry["customer_status"] == "New":
             entry["customer_status"] = log.call_outcome
+        if entry["campaign_id"] is None and log.campaign_id:
+            entry["campaign_id"] = log.campaign_id
+            entry["campaign_name"] = camp_name
 
     # Assignments (latest per customer)
     assignments = (
-        db.query(Assignment, User)
+        db.query(Assignment, User, Campaign.name)
         .join(User, Assignment.agent_id == User.id)
+        .outerjoin(Campaign, Assignment.campaign_id == Campaign.id)
         .filter(Assignment.customer_id.in_(customer_ids))
         .order_by(desc(Assignment.assigned_at), desc(Assignment.id))
         .all()
     )
-    for assign, agent in assignments:
+    for assign, agent, camp_name in assignments:
         entry = status_map[assign.customer_id]
         if entry["assigned_agent_name"] is None:
             entry["assigned_agent_name"] = agent.full_name
+        if entry["campaign_id"] is None and assign.campaign_id:
+            entry["campaign_id"] = assign.campaign_id
+            entry["campaign_name"] = camp_name
         if entry["customer_status"] == "New":
             if assign.status == "in_progress":
                 entry["customer_status"] = "In Progress"
@@ -360,16 +384,20 @@ def compute_customer_statuses(db: Session, customer_ids: List[int]) -> Dict[int,
 
     # Predictions (latest per customer)
     preds = (
-        db.query(Prediction)
+        db.query(Prediction, Campaign.name)
+        .outerjoin(Campaign, Prediction.campaign_id == Campaign.id)
         .filter(Prediction.customer_id.in_(customer_ids))
         .order_by(desc(Prediction.created_at), desc(Prediction.id))
         .all()
     )
-    for pred in preds:
+    for pred, camp_name in preds:
         entry = status_map[pred.customer_id]
         if entry["latest_priority"] is None:
             entry["latest_priority"] = pred.priority
             entry["latest_probability"] = round(pred.subscription_probability * 100, 2)
+        if entry["campaign_id"] is None and pred.campaign_id:
+            entry["campaign_id"] = pred.campaign_id
+            entry["campaign_name"] = camp_name
         if entry["customer_status"] == "New":
             entry["customer_status"] = "Prioritized"
 
@@ -393,10 +421,14 @@ def enrich_customer_dict(cust: Customer, status_info: Optional[Dict[str, Any]] =
         "latest_priority": None,
         "latest_probability": None,
         "assigned_agent_name": None,
+        "campaign_id": cust.campaign_id,
+        "campaign_name": None,
         "pending_followups": 0,
         "calls_count": 0
     }
     d.update(info)
+    if d.get("campaign_id") is None and cust.campaign_id is not None:
+        d["campaign_id"] = cust.campaign_id
     return d
 
 
@@ -459,11 +491,32 @@ def generate_rejected_rows_csv(import_id: str) -> Optional[str]:
     return output.getvalue()
 
 
-def process_csv_import(file_bytes: bytes, filename: str, db: Session) -> Dict[str, Any]:
+def process_csv_import(
+    file_bytes: bytes,
+    filename: str,
+    db: Session,
+    campaign_id: Optional[int] = None
+) -> Dict[str, Any]:
     """
     Validates and imports customer records from an uploaded CSV file inside a safe transaction.
-    Returns an import report dictionary with counts and rejected-row details.
+    When campaign_id is provided:
+    - Requires an active campaign.
+    - Associates imported customers with that campaign.
+    - Automatically runs batch XGBoost prediction in chunks and saves non-duplicate Predictions.
+    - Automatically assigns prioritized customers to active agents with workload balancing.
+    Returns an import, prediction, and assignment summary report.
     """
+    campaign_obj = None
+    if campaign_id is not None:
+        campaign_obj = db.query(Campaign).filter_by(id=campaign_id).first()
+        if not campaign_obj:
+            raise ValueError(f"Selected campaign (ID {campaign_id}) does not exist.")
+        if campaign_obj.status != "active":
+            raise ValueError(
+                f"Campaign '{campaign_obj.name}' is currently '{campaign_obj.status}'. "
+                "Please select an active campaign before importing customers."
+            )
+
     if not filename or not filename.lower().endswith(".csv"):
         raise ValueError("Invalid file type. Only .csv files are accepted.")
 
@@ -569,27 +622,93 @@ def process_csv_import(file_bytes: bytes, filename: str, db: Session) -> Dict[st
             continue
 
         seen_in_csv.add(norm_phone)
+        if campaign_id is not None:
+            cleaned["campaign_id"] = campaign_id
         valid_customers.append(Customer(**cleaned))
 
-    # Safe transactional bulk insert
+    # Safe transactional chunked bulk insert
     imported_count = 0
+    BATCH_SIZE = 100
     if valid_customers:
         try:
-            db.add_all(valid_customers)
+            for start in range(0, len(valid_customers), BATCH_SIZE):
+                chunk = valid_customers[start:start + BATCH_SIZE]
+                db.add_all(chunk)
+                db.flush()
             db.commit()
+            for cust in valid_customers:
+                db.refresh(cust)
             imported_count = len(valid_customers)
         except Exception as exc:
             db.rollback()
             raise RuntimeError(f"Database transaction failed during CSV import: {str(exc)}")
 
+    # Automatic batch ML prediction & balanced agent assignment when campaign_id is active
+    predicted_count = 0
+    failed_predictions = 0
+    prediction_failures: List[Dict[str, Any]] = []
+    priority_breakdown = {"High": 0, "Medium": 0, "Low": 0}
+    assignment_summary: Optional[Dict[str, Any]] = None
+
+    if campaign_id is not None and valid_customers:
+        predicted_customer_ids: List[int] = []
+        existing_pred_cust_ids = {
+            row[0]
+            for row in db.query(Prediction.customer_id).filter_by(campaign_id=campaign_id).all()
+        }
+
+        for start in range(0, len(valid_customers), BATCH_SIZE):
+            chunk = valid_customers[start:start + BATCH_SIZE]
+            scored_chunk, chunk_failures = batch_score_customers(
+                chunk, campaign_id=campaign_id, return_failures=True
+            )
+            failed_predictions += len(chunk_failures)
+            prediction_failures.extend(chunk_failures)
+
+            for item in scored_chunk:
+                cid = item["customer_id"]
+                if cid in existing_pred_cust_ids:
+                    continue
+                existing_pred_cust_ids.add(cid)
+                pred = Prediction(
+                    customer_id=cid,
+                    campaign_id=campaign_id,
+                    model_used=item["model_used"],
+                    scenario=item["scenario"],
+                    subscription_probability=item["subscription_probability"],
+                    priority=item["priority"],
+                    predicted_outcome=item["predicted_outcome"],
+                    missing_features_count=item["missing_features_count"]
+                )
+                db.add(pred)
+                predicted_count += 1
+                predicted_customer_ids.append(cid)
+                priority_breakdown[item["priority"]] = priority_breakdown.get(item["priority"], 0) + 1
+
+        db.commit()
+
+        if predicted_customer_ids:
+            assignment_summary = auto_assign_customers_for_campaign(
+                campaign_id=campaign_id,
+                customer_ids=predicted_customer_ids,
+                db=db
+            )
+
     import_id = str(uuid.uuid4())
     report = {
         "import_id": import_id,
         "filename": filename,
+        "campaign_id": campaign_id,
+        "campaign_name": campaign_obj.name if campaign_obj else None,
         "total_rows": len(rows),
         "imported_count": imported_count,
         "duplicates_skipped": duplicates_skipped,
         "invalid_rows_count": invalid_rows_count,
+        "predicted_count": predicted_count,
+        "failed_predictions": failed_predictions,
+        "prediction_failures": prediction_failures,
+        "priority_breakdown": priority_breakdown,
+        "assignment_summary": assignment_summary,
         "rejected_rows": rejected_rows
     }
     _store_import_report(report)
