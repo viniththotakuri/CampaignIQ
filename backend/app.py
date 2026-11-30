@@ -16,6 +16,9 @@ from pathlib import Path
 from datetime import datetime
 from flask import Flask, jsonify, request, session, send_from_directory, Response
 from flask_cors import CORS
+from flasgger import Swagger, swag_from
+
+from swagger_specs import SWAGGER_CONFIG, SWAGGER_TEMPLATE, SWAGGER_SPECS
 
 from database import engine, SessionLocal, init_db
 from models import User, Customer, Campaign, Prediction, Assignment, CallLog, FollowUp, utc_now
@@ -62,6 +65,9 @@ app.config["JSON_SORT_KEYS"] = False
 
 # Enable CORS for cross-origin frontend communication
 CORS(app, resources={r"/api/*": {"origins": "*"}})
+
+# Configure interactive Swagger UI at /apidocs/
+swagger = Swagger(app, config=SWAGGER_CONFIG, template=SWAGGER_TEMPLATE)
 
 
 # --------------------------------------------------
@@ -125,6 +131,7 @@ def index():
 
 
 @app.route("/api", methods=["GET"])
+@swag_from(SWAGGER_SPECS["api_info"])
 def api_info():
     """Returns system metadata and operational status."""
     return jsonify({
@@ -137,6 +144,7 @@ def api_info():
 
 
 @app.route("/api/health", methods=["GET"])
+@swag_from(SWAGGER_SPECS["health_check"])
 def health_check():
     """
     Diagnostic endpoint verifying:
@@ -205,6 +213,7 @@ from ml_engine import predict_single
 
 
 @app.route("/api/campaigns", methods=["GET"])
+@swag_from(SWAGGER_SPECS["list_campaigns"])
 def list_campaigns():
     """Returns all campaigns with live database progress, goal completion, and full performance metrics."""
     status_filter = request.args.get("status", "").strip().lower()
@@ -221,6 +230,7 @@ def list_campaigns():
 
 
 @app.route("/api/campaigns", methods=["POST"])
+@swag_from(SWAGGER_SPECS["api_create_campaign"])
 def api_create_campaign():
     """Creates a new campaign (Created or Active)."""
     data = request.get_json() or {}
@@ -267,6 +277,7 @@ def api_create_campaign():
 
 
 @app.route("/api/campaigns/<int:campaign_id>", methods=["GET"])
+@swag_from(SWAGGER_SPECS["get_campaign_detail"])
 def get_campaign_detail(campaign_id):
     """Returns single campaign details along with real DB performance metrics."""
     db = SessionLocal()
@@ -281,6 +292,7 @@ def get_campaign_detail(campaign_id):
 
 
 @app.route("/api/campaigns/<int:campaign_id>", methods=["PUT"])
+@swag_from(SWAGGER_SPECS["api_update_campaign"])
 def api_update_campaign(campaign_id):
     """Edits an existing campaign's details."""
     data = request.get_json() or {}
@@ -302,6 +314,7 @@ def api_update_campaign(campaign_id):
 
 
 @app.route("/api/campaigns/<int:campaign_id>/status", methods=["POST", "PATCH"])
+@swag_from(SWAGGER_SPECS["api_change_campaign_status"])
 def api_change_campaign_status(campaign_id):
     """Transitions campaign lifecycle status (Created -> Active -> Paused/Completed)."""
     data = request.get_json() or {}
@@ -327,6 +340,7 @@ def api_change_campaign_status(campaign_id):
 
 
 @app.route("/api/campaigns/<int:campaign_id>/performance", methods=["GET"])
+@swag_from(SWAGGER_SPECS["api_campaign_performance"])
 def api_campaign_performance(campaign_id):
     """Returns detailed campaign performance and agent-wise breakdown."""
     db = SessionLocal()
@@ -369,6 +383,7 @@ def api_campaign_performance(campaign_id):
 
 
 @app.route("/api/campaigns/<int:campaign_id>/launch", methods=["POST"])
+@swag_from(SWAGGER_SPECS["api_launch_campaign"])
 def api_launch_campaign(campaign_id):
     """
     Launches a campaign:
@@ -401,6 +416,7 @@ def api_launch_campaign(campaign_id):
 
 
 @app.route("/api/campaigns/<int:campaign_id>/prioritized-customers", methods=["GET"])
+@swag_from(SWAGGER_SPECS["api_campaign_prioritized_customers"])
 def api_campaign_prioritized_customers(campaign_id):
     """
     Returns prioritized calling list for a campaign, ranked by probability descending.
@@ -449,6 +465,7 @@ def api_campaign_prioritized_customers(campaign_id):
 
 
 @app.route("/api/customers", methods=["GET"])
+@swag_from(SWAGGER_SPECS["api_list_customers"])
 def api_list_customers():
     """
     Returns paginated list of bank customer records from the Customer table.
@@ -550,6 +567,7 @@ def api_list_customers():
 
 
 @app.route("/api/customers", methods=["POST"])
+@swag_from(SWAGGER_SPECS["api_create_customer"])
 def api_create_customer():
     """
     Creates a single new customer record after strict validation and duplicate check.
@@ -659,6 +677,7 @@ def api_create_customer():
 
 
 @app.route("/api/customers/<int:customer_id>", methods=["GET"])
+@swag_from(SWAGGER_SPECS["api_get_customer"])
 def api_get_customer(customer_id):
     """Returns detailed customer record with ML predictions, assignments, call history, and follow-ups."""
     db = SessionLocal()
@@ -728,6 +747,7 @@ def api_get_customer(customer_id):
 
 
 @app.route("/api/customers/<int:customer_id>", methods=["PUT"])
+@swag_from(SWAGGER_SPECS["api_update_customer"])
 def api_update_customer(customer_id):
     """Updates an existing customer record after validation and duplicate detection."""
     data = request.get_json(silent=True) or {}
@@ -776,6 +796,7 @@ def api_update_customer(customer_id):
 
 
 @app.route("/api/customers/<int:customer_id>", methods=["DELETE"])
+@swag_from(SWAGGER_SPECS["api_delete_customer"])
 def api_delete_customer(customer_id):
     """
     Deletes a customer record if they have no historical call logs or follow-ups,
@@ -811,6 +832,7 @@ def api_delete_customer(customer_id):
 
 
 @app.route("/api/customers/template", methods=["GET"])
+@swag_from(SWAGGER_SPECS["api_download_customer_template"])
 def api_download_customer_template():
     """Downloads a pre-formatted CSV template matching the DB and XGBoost ML schema."""
     csv_content = generate_csv_template()
@@ -825,6 +847,7 @@ def api_download_customer_template():
 
 
 @app.route("/api/customers/import", methods=["POST"])
+@swag_from(SWAGGER_SPECS["api_import_customers_csv"])
 def api_import_customers_csv():
     """
     Handles bulk CSV upload, validation, duplicate detection, transactional import,
@@ -880,6 +903,7 @@ def api_import_customers_csv():
 
 
 @app.route("/api/customers/import/<string:import_id>", methods=["GET"])
+@swag_from(SWAGGER_SPECS["api_get_import_report"])
 def api_get_import_report(import_id):
     """Returns summary report for a completed CSV bulk import."""
     report = get_import_report(import_id)
@@ -889,6 +913,7 @@ def api_get_import_report(import_id):
 
 
 @app.route("/api/customers/import/<string:import_id>/rejected", methods=["GET"])
+@swag_from(SWAGGER_SPECS["api_download_rejected_csv"])
 def api_download_rejected_csv(import_id):
     """Downloads rejected/duplicate rows and error reasons as a CSV file."""
     csv_content = generate_rejected_rows_csv(import_id)
@@ -906,6 +931,7 @@ def api_download_rejected_csv(import_id):
 
 
 @app.route("/api/customers/score-and-assign-unassigned", methods=["POST"])
+@swag_from(SWAGGER_SPECS["api_score_and_assign_unassigned"])
 def api_score_and_assign_unassigned():
     """
     Passes any unassigned customers through the XGBoost ML model to generate
@@ -943,6 +969,7 @@ def api_score_and_assign_unassigned():
 
 
 @app.route("/api/predict/single", methods=["POST"])
+@swag_from(SWAGGER_SPECS["api_predict_single"])
 def api_predict_single():
     """Scores a single customer JSON without creating a campaign."""
     data = request.get_json() or {}
@@ -958,6 +985,7 @@ def api_predict_single():
 # --------------------------------------------------
 
 @app.route("/api/auth/login", methods=["POST"])
+@swag_from(SWAGGER_SPECS["login"])
 def login():
     """Validates user credentials and initiates session."""
     data = request.get_json() or {}
@@ -989,6 +1017,7 @@ def login():
 
 
 @app.route("/api/auth/me", methods=["GET"])
+@swag_from(SWAGGER_SPECS["current_user"])
 def current_user():
     """Returns authenticated user profile."""
     user_id = session.get("user_id")
@@ -1010,6 +1039,7 @@ def current_user():
 
 
 @app.route("/api/auth/logout", methods=["POST"])
+@swag_from(SWAGGER_SPECS["logout"])
 def logout():
     """Clears user session."""
     session.clear()
@@ -1017,6 +1047,7 @@ def logout():
 
 
 @app.route("/api/agents", methods=["GET"])
+@swag_from(SWAGGER_SPECS["list_agents"])
 def list_agents():
     """Lists calling agents with live workload, capacity, and performance metrics."""
     db = SessionLocal()
@@ -1048,6 +1079,7 @@ def list_agents():
 
 
 @app.route("/api/agents/<int:agent_id>", methods=["PUT", "PATCH"])
+@swag_from(SWAGGER_SPECS["update_agent_settings"])
 def update_agent_settings(agent_id):
     """Updates an agent's active status or workload capacity."""
     data = request.get_json() or {}
@@ -1084,6 +1116,7 @@ def update_agent_settings(agent_id):
 # --------------------------------------------------
 
 @app.route("/api/assignments/preview", methods=["POST"])
+@swag_from(SWAGGER_SPECS["preview_assignments"])
 def preview_assignments():
     """Previews smart workload distribution across agents without saving."""
     data = request.get_json() or {}
@@ -1112,6 +1145,7 @@ def preview_assignments():
 
 
 @app.route("/api/assignments/distribute", methods=["POST"])
+@swag_from(SWAGGER_SPECS["distribute_assignments"])
 def distribute_assignments():
     """Commits workload distribution to database."""
     data = request.get_json() or {}
@@ -1151,6 +1185,7 @@ def distribute_assignments():
 
 
 @app.route("/api/assignments", methods=["GET"])
+@swag_from(SWAGGER_SPECS["list_assignments"])
 def list_assignments():
     """Lists assignments with campaign context, summary counts, and agent workload."""
     campaign_id = request.args.get("campaign_id", type=int)
@@ -1238,6 +1273,7 @@ def list_assignments():
 
 
 @app.route("/api/assignments/<int:assignment_id>/reassign", methods=["POST", "PUT", "PATCH"])
+@swag_from(SWAGGER_SPECS["api_reassign_assignment"])
 def api_reassign_assignment(assignment_id):
     """Allows the Team Leader to manually reassign a customer assignment to another active agent."""
     data = request.get_json() or {}
@@ -1271,6 +1307,7 @@ def api_reassign_assignment(assignment_id):
 # --------------------------------------------------
 
 @app.route("/api/agent/queue", methods=["GET"])
+@swag_from(SWAGGER_SPECS["agent_calling_queue"])
 def agent_calling_queue():
     """Returns the logged-in agent's calling queue sorted by priority."""
     agent_id = request.args.get("agent_id", type=int) or session.get("user_id")
@@ -1294,6 +1331,7 @@ def agent_calling_queue():
 
 
 @app.route("/api/agent/next-call", methods=["GET"])
+@swag_from(SWAGGER_SPECS["smart_next_call"])
 def smart_next_call():
     """Smart Next Call recommendation based on due follow-ups and ML priority."""
     agent_id = request.args.get("agent_id", type=int) or session.get("user_id")
@@ -1323,6 +1361,7 @@ def smart_next_call():
 # --------------------------------------------------
 
 @app.route("/api/calls/log", methods=["POST"])
+@swag_from(SWAGGER_SPECS["log_call_outcome"])
 def log_call_outcome():
     """
     Records customer contact result:
@@ -1452,6 +1491,7 @@ def log_call_outcome():
 
 
 @app.route("/api/calls", methods=["GET"])
+@swag_from(SWAGGER_SPECS["list_calls"])
 def list_calls():
     """Lists call history with customer and campaign details."""
     agent_id = request.args.get("agent_id", type=int)
@@ -1489,6 +1529,7 @@ def list_calls():
 # --------------------------------------------------
 
 @app.route("/api/followups", methods=["GET"])
+@swag_from(SWAGGER_SPECS["list_followups"])
 def list_followups():
     """Lists pending and overdue follow-ups."""
     agent_id = request.args.get("agent_id", type=int)
@@ -1528,6 +1569,7 @@ def list_followups():
 
 
 @app.route("/api/followups/<int:followup_id>/complete", methods=["POST"])
+@swag_from(SWAGGER_SPECS["resolve_followup"])
 def resolve_followup(followup_id):
     """Marks a follow-up as completed."""
     db = SessionLocal()
@@ -1549,6 +1591,7 @@ def resolve_followup(followup_id):
 # --------------------------------------------------
 
 @app.route("/api/analytics/leader-dashboard", methods=["GET"])
+@swag_from(SWAGGER_SPECS["leader_dashboard_analytics"])
 def leader_dashboard_analytics():
     """Returns dynamic, database-driven KPIs for the Team Leader Dashboard."""
     campaign_id = request.args.get("campaign_id", type=int)
@@ -1561,6 +1604,7 @@ def leader_dashboard_analytics():
 
 
 @app.route("/api/analytics/agent-dashboard", methods=["GET"])
+@swag_from(SWAGGER_SPECS["agent_dashboard_analytics"])
 def agent_dashboard_analytics():
     """Returns personal metrics and calling history for a Calling Agent."""
     agent_id = request.args.get("agent_id", type=int) or session.get("user_id")

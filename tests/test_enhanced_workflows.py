@@ -455,3 +455,70 @@ def test_campaign_performance_chart_data_surfaces_active_calls(client):
     assert cp_filt[0]["subscriptions"] == 1
 
 
+def test_swagger_apidocs_and_complete_openapi_spec(client):
+    """
+    Verifies Swagger UI at /apidocs/, full OpenAPI spec at /apispec_1.json,
+    and confirms frontend SPA at / remains unaffected.
+    """
+    # 1. Swagger UI page loads cleanly
+    res_docs = client.get("/apidocs/")
+    assert res_docs.status_code == 200
+    docs_html = res_docs.data.decode("utf-8")
+    assert "SwaggerUIBundle" in docs_html or "swagger-ui" in docs_html.lower()
+
+    # 2. OpenAPI JSON spec includes all 10 categories and all /api routes
+    res_spec = client.get("/apispec_1.json")
+    assert res_spec.status_code == 200
+    spec = res_spec.get_json()
+    assert "paths" in spec
+
+    expected_tags = {
+        "Dashboard APIs",
+        "Customer Management APIs",
+        "Campaign Management APIs",
+        "Machine Learning / Prediction APIs",
+        "Customer Prioritization APIs",
+        "Agent Management APIs",
+        "Workload Assignment APIs",
+        "Call Logs APIs",
+        "Follow-up Management APIs",
+        "Reports and Analytics APIs",
+    }
+    present_tags = set()
+    for path_item in spec["paths"].values():
+        for op in path_item.values():
+            if isinstance(op, dict) and "tags" in op:
+                present_tags.update(op["tags"])
+    assert expected_tags.issubset(present_tags)
+
+    # Verify representative paths across categories exist in OpenAPI spec
+    for path in [
+        "/api",
+        "/api/health",
+        "/api/customers",
+        "/api/customers/{customer_id}",
+        "/api/customers/import",
+        "/api/customers/score-and-assign-unassigned",
+        "/api/campaigns",
+        "/api/campaigns/{campaign_id}/status",
+        "/api/campaigns/{campaign_id}/prioritized-customers",
+        "/api/campaigns/{campaign_id}/performance",
+        "/api/predict/single",
+        "/api/agents",
+        "/api/assignments/preview",
+        "/api/assignments/distribute",
+        "/api/assignments/{assignment_id}/reassign",
+        "/api/calls/log",
+        "/api/followups",
+        "/api/analytics/leader-dashboard",
+        "/api/analytics/agent-dashboard",
+    ]:
+        assert path in spec["paths"], f"Missing Swagger path: {path}"
+
+    # 3. Frontend SPA unaffected
+    res_home = client.get("/")
+    assert res_home.status_code == 200
+    assert "CampaignIQ" in res_home.data.decode("utf-8")
+
+
+
