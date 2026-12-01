@@ -5,7 +5,7 @@ Verifies that the prediction router switches between Original and V2 models
 
 import pandas as pd
 import numpy as np
-from ml_engine import prepare_customer_data, choose_model, OPTIONAL_FEATURES
+from app.ml.ml_engine import prepare_customer_data, choose_model, OPTIONAL_FEATURES
 
 
 def test_complete_data_routes_to_original_model():

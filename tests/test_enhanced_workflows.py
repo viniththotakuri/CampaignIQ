@@ -11,8 +11,8 @@ Covers all 15 verification scenarios:
 """
 
 import io
-from models import Customer, Campaign, Prediction, Assignment, CallLog, FollowUp, User
-from ml_engine import determine_priority
+from app.models import Customer, Campaign, Prediction, Assignment, CallLog, FollowUp, User
+from app.ml.ml_engine import determine_priority
 
 
 def test_priority_thresholds():
@@ -38,7 +38,7 @@ def test_campaign_lifecycle_edit_and_active_requirement(client):
         "status": "created"
     })
     assert res_create.status_code == 201
-    camp = res_create.get_json()["campaign"]
+    camp = res_create.json()["campaign"]
     camp_id = camp["id"]
     assert camp["name"] == "December Term Deposit Campaign"
     assert camp["product"] == "Term Deposit"
@@ -60,7 +60,7 @@ def test_campaign_lifecycle_edit_and_active_requirement(client):
         "loan": "no"
     })
     assert res_inactive_add.status_code == 400
-    assert "active" in res_inactive_add.get_json()["message"].lower()
+    assert "active" in res_inactive_add.json()["message"].lower()
 
     # 2. Edit campaign details
     res_edit = client.put(f"/api/campaigns/{camp_id}", json={
@@ -68,17 +68,17 @@ def test_campaign_lifecycle_edit_and_active_requirement(client):
         "target_calls": 120
     })
     assert res_edit.status_code == 200
-    assert res_edit.get_json()["campaign"]["name"] == "December Term Deposit Campaign Updated"
-    assert res_edit.get_json()["campaign"]["target_calls"] == 120
+    assert res_edit.json()["campaign"]["name"] == "December Term Deposit Campaign Updated"
+    assert res_edit.json()["campaign"]["target_calls"] == 120
 
     # 3. Lifecycle: Created -> Active -> Paused -> Active -> Completed
     res_act = client.post(f"/api/campaigns/{camp_id}/status", json={"status": "active"})
     assert res_act.status_code == 200
-    assert res_act.get_json()["campaign"]["status"] == "active"
+    assert res_act.json()["campaign"]["status"] == "active"
 
     res_pause = client.post(f"/api/campaigns/{camp_id}/status", json={"status": "paused"})
     assert res_pause.status_code == 200
-    assert res_pause.get_json()["campaign"]["status"] == "paused"
+    assert res_pause.json()["campaign"]["status"] == "paused"
 
     # Cannot upload CSV while paused
     csv_bytes = io.BytesIO(
@@ -87,8 +87,8 @@ def test_campaign_lifecycle_edit_and_active_requirement(client):
     )
     res_paused_csv = client.post(
         "/api/customers/import",
-        data={"campaign_id": str(camp_id), "file": (csv_bytes, "paused.csv")},
-        content_type="multipart/form-data"
+        data={"campaign_id": str(camp_id)},
+        files={"file": ("paused.csv", csv_bytes, "text/csv")},
     )
     assert res_paused_csv.status_code == 400
 
@@ -97,7 +97,7 @@ def test_campaign_lifecycle_edit_and_active_requirement(client):
 
     res_complete = client.post(f"/api/campaigns/{camp_id}/status", json={"status": "completed"})
     assert res_complete.status_code == 200
-    assert res_complete.get_json()["campaign"]["status"] == "completed"
+    assert res_complete.json()["campaign"]["status"] == "completed"
 
     # Completed campaign cannot transition back to active
     res_reopen = client.post(f"/api/campaigns/{camp_id}/status", json={"status": "active"})
@@ -121,7 +121,7 @@ def test_end_to_end_manual_csv_balancing_agent_workspace_and_analytics(client, d
         "status": "active"
     })
     assert res_camp.status_code == 201
-    camp_id = res_camp.get_json()["campaign"]["id"]
+    camp_id = res_camp.json()["campaign"]["id"]
 
     # Create a second isolated active campaign to verify zero cross-campaign mixing
     res_camp2 = client.post("/api/campaigns", json={
@@ -131,7 +131,7 @@ def test_end_to_end_manual_csv_balancing_agent_workspace_and_analytics(client, d
         "target_calls": 20
     })
     assert res_camp2.status_code == 201
-    camp2_id = res_camp2.get_json()["campaign"]["id"]
+    camp2_id = res_camp2.json()["campaign"]["id"]
 
     # 2. Manually add one customer -> verify auto prediction, priority, and agent assignment
     res_manual = client.post("/api/customers", json={
@@ -159,7 +159,7 @@ def test_end_to_end_manual_csv_balancing_agent_workspace_and_analytics(client, d
         "nr_employed": 4991.6
     })
     assert res_manual.status_code == 201
-    manual_data = res_manual.get_json()
+    manual_data = res_manual.json()
     manual_cust = manual_data["customer"]
     manual_pred = manual_data["prediction"]
     manual_assign = manual_data["assignment"]
@@ -204,11 +204,11 @@ def test_end_to_end_manual_csv_balancing_agent_workspace_and_analytics(client, d
     csv_bytes = io.BytesIO("\n".join(csv_lines).encode("utf-8"))
     res_csv = client.post(
         "/api/customers/import",
-        data={"campaign_id": str(camp_id), "file": (csv_bytes, "december_leads.csv")},
-        content_type="multipart/form-data"
+        data={"campaign_id": str(camp_id)},
+        files={"file": ("december_leads.csv", csv_bytes, "text/csv")},
     )
     assert res_csv.status_code == 200
-    rep = res_csv.get_json()["import_report"]
+    rep = res_csv.json()["import_report"]
     assert rep["total_rows"] == 6
     assert rep["imported_count"] == 4
     assert rep["duplicates_skipped"] == 1
@@ -219,7 +219,7 @@ def test_end_to_end_manual_csv_balancing_agent_workspace_and_analytics(client, d
     assert rep["assignment_summary"]["awaiting_assignment"] == 0
 
     # Verify workload balancing: across 2 active agents (agent1 & agent2), none sent to inactive agent3
-    assign_res = client.get(f"/api/assignments?campaign_id={camp_id}").get_json()
+    assign_res = client.get(f"/api/assignments?campaign_id={camp_id}").json()
     assignments = assign_res["assignments"]
     assert len(assignments) == 5  # 1 manual + 4 CSV
     assigned_agent_ids = [a["agent_id"] for a in assignments]
@@ -233,18 +233,18 @@ def test_end_to_end_manual_csv_balancing_agent_workspace_and_analytics(client, d
     target_assignment_id = assignments[0]["id"]
     res_reassign = client.post(f"/api/assignments/{target_assignment_id}/reassign", json={"agent_id": 4})
     assert res_reassign.status_code == 200
-    assert res_reassign.get_json()["assignment"]["agent_id"] == 4
+    assert res_reassign.json()["assignment"]["agent_id"] == 4
 
     # Verify Prioritization endpoint reflects all 5 predictions for camp_id and assigned agents
     res_prio = client.get(f"/api/campaigns/{camp_id}/prioritized-customers?page=1&page_size=20")
     assert res_prio.status_code == 200
-    prio_list = res_prio.get_json()["customers"]
+    prio_list = res_prio.json()["customers"]
     assert len(prio_list) == 5
     assert all(p["campaign_id"] == camp_id for p in prio_list)
     assert all(p["assigned_agent_name"] is not None for p in prio_list)
 
     # Verify campaign isolation: Campaign 2 must have 0 customers, 0 predictions, 0 assignments
-    res_perf2 = client.get(f"/api/campaigns/{camp2_id}/performance").get_json()["performance"]
+    res_perf2 = client.get(f"/api/campaigns/{camp2_id}/performance").json()["performance"]
     assert res_perf2["total_customers"] == 0
     assert res_perf2["predicted_customers"] == 0
     assert res_perf2["assigned_customers"] == 0
@@ -252,7 +252,7 @@ def test_end_to_end_manual_csv_balancing_agent_workspace_and_analytics(client, d
     # 5. Verify Agent Workspace for agent3 (id=4)
     res_q = client.get(f"/api/agent/queue?agent_id=4&campaign_id={camp_id}&status=all")
     assert res_q.status_code == 200
-    q_items = res_q.get_json()["queue"]
+    q_items = res_q.json()["queue"]
     assert len(q_items) == 1
     q_item = q_items[0]
     assert q_item["campaign_name"] == "December Term Deposit E2E"
@@ -272,10 +272,10 @@ def test_end_to_end_manual_csv_balancing_agent_workspace_and_analytics(client, d
         "followup_date": "2026-12-05T16:00:00"
     })
     assert res_fu.status_code == 201
-    assert res_fu.get_json()["followup"] is not None
+    assert res_fu.json()["followup"] is not None
 
     # Verify Agent Workspace now shows Follow-up Required status & follow-up details
-    res_q_after = client.get(f"/api/agent/queue?agent_id=4&campaign_id={camp_id}&status=all").get_json()["queue"]
+    res_q_after = client.get(f"/api/agent/queue?agent_id=4&campaign_id={camp_id}&status=all").json()["queue"]
     assert res_q_after[0]["call_status"] == "Follow-up Required"
     assert res_q_after[0]["next_followup"] is not None
     assert len(res_q_after[0]["previous_calls"]) == 1
@@ -294,7 +294,7 @@ def test_end_to_end_manual_csv_balancing_agent_workspace_and_analytics(client, d
     assert res_sub.status_code == 201
 
     # 7. Verify Campaign Performance & Team Leader Dashboard analytics
-    perf = client.get(f"/api/campaigns/{camp_id}/performance").get_json()["performance"]
+    perf = client.get(f"/api/campaigns/{camp_id}/performance").json()["performance"]
     assert perf["total_customers"] == 5
     assert perf["predicted_customers"] == 5
     assert perf["assigned_customers"] == 5
@@ -303,7 +303,7 @@ def test_end_to_end_manual_csv_balancing_agent_workspace_and_analytics(client, d
     assert perf["conversion_rate"] == 50.0
     assert perf["pending_calls"] == 4  # 3 pending + 1 in_progress
 
-    dash = client.get(f"/api/analytics/leader-dashboard?campaign_id={camp_id}").get_json()["analytics"]
+    dash = client.get(f"/api/analytics/leader-dashboard?campaign_id={camp_id}").json()["analytics"]
     assert dash["kpis"]["total_customers"] == 5
     assert dash["kpis"]["total_predictions"] == 5
     assert dash["kpis"]["assigned_customers"] == 5
@@ -315,7 +315,7 @@ def test_end_to_end_manual_csv_balancing_agent_workspace_and_analytics(client, d
 def test_capacity_limit_leaves_excess_awaiting_assignment(client):
     """Verifies that when active agents reach max_capacity, extra customers stay awaiting assignment."""
     # Set all agents' capacity to 1 temporarily and check current active loads
-    agents = client.get("/api/agents").get_json()["agents"]
+    agents = client.get("/api/agents").json()["agents"]
     orig_caps = {a["id"]: a["max_capacity"] for a in agents}
     try:
         for a in agents:
@@ -323,13 +323,12 @@ def test_capacity_limit_leaves_excess_awaiting_assignment(client):
             cap = a["active_workload"] + (1 if a["id"] == 2 else 0)
             client.put(f"/api/agents/{a['id']}", json={"max_capacity": max(1, cap)})
 
-        # Wait: if an agent already had active_workload >= 1 and we set cap = active_workload, they have 0 free
         res_camp = client.post("/api/campaigns", json={
             "name": "Capacity Test Campaign",
             "status": "active",
             "target_calls": 10
         })
-        camp_id = res_camp.get_json()["campaign"]["id"]
+        camp_id = res_camp.json()["campaign"]["id"]
 
         csv_bytes = io.BytesIO(
             b"name,phone,age,job,marital,education,default,housing,loan\n"
@@ -338,11 +337,11 @@ def test_capacity_limit_leaves_excess_awaiting_assignment(client):
         )
         res_imp = client.post(
             "/api/customers/import",
-            data={"campaign_id": str(camp_id), "file": (csv_bytes, "cap_test.csv")},
-            content_type="multipart/form-data"
+            data={"campaign_id": str(camp_id)},
+            files={"file": ("cap_test.csv", csv_bytes, "text/csv")},
         )
         assert res_imp.status_code == 200
-        rep = res_imp.get_json()["import_report"]
+        rep = res_imp.json()["import_report"]
         assert rep["imported_count"] == 2
         assert rep["predicted_count"] == 2
         assert rep["assignment_summary"]["total_assignments_created"] == 1
@@ -383,7 +382,7 @@ def test_unassigned_unpredicted_customers_scored_by_ml_and_assigned(client, db_s
     # Preview distribution on Campaign 1 -> should detect & score unpredicted customer in-memory
     res_prev = client.post("/api/assignments/preview", json={"campaign_id": 1})
     assert res_prev.status_code == 200
-    prev = res_prev.get_json()["preview"]
+    prev = res_prev.json()["preview"]
     assert prev["predictions_to_generate"] >= 1
     assert prev["total_to_assign"] >= 1
 
@@ -393,7 +392,7 @@ def test_unassigned_unpredicted_customers_scored_by_ml_and_assigned(client, db_s
     # Execute score-and-assign-unassigned
     res_sa = client.post("/api/customers/score-and-assign-unassigned", json={"campaign_id": 1})
     assert res_sa.status_code == 200
-    sa_data = res_sa.get_json()["data"]
+    sa_data = res_sa.json()["data"]
     assert sa_data["predictions_created"] >= 1
     assert sa_data["total_assignments_created"] >= 1
 
@@ -417,7 +416,7 @@ def test_campaign_performance_chart_data_surfaces_active_calls(client):
     and successful_subscriptions in campaign_performance even when newer 0-call campaigns exist.
     """
     res_a = client.post("/api/campaigns", json={"name": "Active Calls Campaign", "status": "active", "target_calls": 20})
-    camp_a = res_a.get_json()["campaign"]["id"]
+    camp_a = res_a.json()["campaign"]["id"]
     client.post(f"/api/campaigns/{camp_a}/launch", json={})
 
     # Log 2 calls (1 Subscribed, 1 Interested) in camp_a
@@ -437,7 +436,7 @@ def test_campaign_performance_chart_data_surfaces_active_calls(client):
     # Global dashboard must still include camp_a at the top with real call/subscription counts
     res_global = client.get("/api/analytics/leader-dashboard")
     assert res_global.status_code == 200
-    cp = res_global.get_json()["analytics"]["campaign_performance"]
+    cp = res_global.json()["analytics"]["campaign_performance"]
     found = next((c for c in cp if c["id"] == camp_a), None)
     assert found is not None
     assert found["calls_completed"] == 2
@@ -448,7 +447,7 @@ def test_campaign_performance_chart_data_surfaces_active_calls(client):
     # Campaign-filtered dashboard must scope campaign_performance to camp_a
     res_filtered = client.get(f"/api/analytics/leader-dashboard?campaign_id={camp_a}")
     assert res_filtered.status_code == 200
-    cp_filt = res_filtered.get_json()["analytics"]["campaign_performance"]
+    cp_filt = res_filtered.json()["analytics"]["campaign_performance"]
     assert len(cp_filt) == 1
     assert cp_filt[0]["id"] == camp_a
     assert cp_filt[0]["calls_completed"] == 2
@@ -457,19 +456,22 @@ def test_campaign_performance_chart_data_surfaces_active_calls(client):
 
 def test_swagger_apidocs_and_complete_openapi_spec(client):
     """
-    Verifies Swagger UI at /apidocs/, full OpenAPI spec at /apispec_1.json,
-    and confirms frontend SPA at / remains unaffected.
+    Verifies FastAPI Swagger UI (/docs), ReDoc (/redoc), OpenAPI JSON (/openapi.json),
+    and confirms frontend SPA at / and static assets remain unaffected.
     """
-    # 1. Swagger UI page loads cleanly
-    res_docs = client.get("/apidocs/")
+    # 1. Swagger UI & ReDoc pages load cleanly
+    res_docs = client.get("/docs")
     assert res_docs.status_code == 200
-    docs_html = res_docs.data.decode("utf-8")
-    assert "SwaggerUIBundle" in docs_html or "swagger-ui" in docs_html.lower()
+    assert "swagger-ui" in res_docs.text.lower()
+
+    res_redoc = client.get("/redoc")
+    assert res_redoc.status_code == 200
+    assert "redoc" in res_redoc.text.lower()
 
     # 2. OpenAPI JSON spec includes all 10 categories and all /api routes
-    res_spec = client.get("/apispec_1.json")
+    res_spec = client.get("/openapi.json")
     assert res_spec.status_code == 200
-    spec = res_spec.get_json()
+    spec = res_spec.json()
     assert "paths" in spec
 
     expected_tags = {
@@ -515,10 +517,12 @@ def test_swagger_apidocs_and_complete_openapi_spec(client):
     ]:
         assert path in spec["paths"], f"Missing Swagger path: {path}"
 
-    # 3. Frontend SPA unaffected
+    # 3. Frontend SPA & static assets unaffected
     res_home = client.get("/")
     assert res_home.status_code == 200
-    assert "CampaignIQ" in res_home.data.decode("utf-8")
+    assert "CampaignIQ" in res_home.text
+    assert client.get("/css/style.css").status_code == 200
+    assert client.get("/js/app.js").status_code == 200
 
 
 

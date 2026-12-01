@@ -7,14 +7,14 @@ ML scoring on imported customers, and operational dashboard APIs.
 import io
 import csv
 import pytest
-from models import Customer
+from app.models import Customer
 
 
 def test_dashboard_html_and_overview_analytics(client):
     """Verifies main SPA loads and overview analytics return real DB-backed metrics."""
     res_html = client.get("/")
     assert res_html.status_code == 200
-    html = res_html.data.decode("utf-8")
+    html = res_html.text
     for nav_label in [
         "Overview", "Customers", "Campaigns", "Prioritization",
         "Agent Management", "Call Activities", "Follow-ups", "Analytics"
@@ -23,7 +23,7 @@ def test_dashboard_html_and_overview_analytics(client):
 
     res_dash = client.get("/api/analytics/leader-dashboard")
     assert res_dash.status_code == 200
-    analytics = res_dash.get_json()["analytics"]
+    analytics = res_dash.json()["analytics"]
     assert analytics["kpis"]["total_pool"] >= 25
     assert "active_campaigns" in analytics["kpis"]
     assert "high_priority_leads" in analytics["kpis"]
@@ -48,7 +48,7 @@ def test_manual_customer_crud_and_validation(client, db_session):
         "loan": "no"
     })
     assert res_bad_age.status_code == 400
-    assert "age" in res_bad_age.get_json()["errors"]
+    assert "age" in res_bad_age.json()["errors"]
 
     res_bad_cat = client.post("/api/customers", json={
         "name": "Invalid Job",
@@ -62,7 +62,7 @@ def test_manual_customer_crud_and_validation(client, db_session):
         "loan": "no"
     })
     assert res_bad_cat.status_code == 400
-    assert "job" in res_bad_cat.get_json()["errors"]
+    assert "job" in res_bad_cat.json()["errors"]
 
     # 2. Valid customer insertion
     res_create = client.post("/api/customers", json={
@@ -84,12 +84,12 @@ def test_manual_customer_crud_and_validation(client, db_session):
         "poutcome": "nonexistent"
     })
     assert res_create.status_code == 201
-    created = res_create.get_json()["customer"]
+    created = res_create.json()["customer"]
     cust_id = created["id"]
     assert created["name"] == "Meenakshi Sundaram"
     assert created["customer_status"] == "New"
 
-    # Verify in SQLite
+    # Verify in database
     db_cust = db_session.query(Customer).filter_by(id=cust_id).first()
     assert db_cust is not None
     assert db_cust.name == "Meenakshi Sundaram"
@@ -111,7 +111,7 @@ def test_manual_customer_crud_and_validation(client, db_session):
     # 4. View customer detail
     res_get = client.get(f"/api/customers/{cust_id}")
     assert res_get.status_code == 200
-    assert res_get.get_json()["customer"]["name"] == "Meenakshi Sundaram"
+    assert res_get.json()["customer"]["name"] == "Meenakshi Sundaram"
 
     # 5. Edit customer
     res_put = client.put(f"/api/customers/{cust_id}", json={
@@ -119,14 +119,14 @@ def test_manual_customer_crud_and_validation(client, db_session):
         "age": 39
     })
     assert res_put.status_code == 200
-    updated = res_put.get_json()["customer"]
+    updated = res_put.json()["customer"]
     assert updated["job"] == "entrepreneur"
     assert updated["age"] == 39
 
     # 6. Search & filter finds customer
     res_filter = client.get("/api/customers?search=Meenakshi&job=entrepreneur&housing=yes")
     assert res_filter.status_code == 200
-    assert any(c["id"] == cust_id for c in res_filter.get_json()["customers"])
+    assert any(c["id"] == cust_id for c in res_filter.json()["customers"])
 
     # 7. Delete customer
     res_del = client.delete(f"/api/customers/{cust_id}")
@@ -147,7 +147,7 @@ def test_delete_protection_for_customer_with_call_logs(client):
         "housing": "no",
         "loan": "no"
     })
-    cust_id = res_create.get_json()["customer"]["id"]
+    cust_id = res_create.json()["customer"]["id"]
 
     res_call = client.post("/api/calls/log", json={
         "customer_id": cust_id,
@@ -167,8 +167,8 @@ def test_csv_template_download(client):
     """Verifies CSV template downloads with valid headers matching DB and ML schema."""
     res = client.get("/api/customers/template")
     assert res.status_code == 200
-    assert "text/csv" in res.content_type
-    text = res.data.decode("utf-8")
+    assert "text/csv" in res.headers.get("content-type", "")
+    text = res.text
     rows = list(csv.reader(io.StringIO(text)))
     assert len(rows) >= 2
     headers = rows[0]
@@ -189,19 +189,17 @@ def test_csv_bulk_import_validation_duplicates_and_ml_scoring(client, db_session
     # 1. Invalid extension rejected
     res_ext = client.post(
         "/api/customers/import",
-        data={"file": (io.BytesIO(b"name,phone\nA,123"), "customers.txt")},
-        content_type="multipart/form-data"
+        files={"file": ("customers.txt", io.BytesIO(b"name,phone\nA,123"), "text/plain")},
     )
     assert res_ext.status_code == 400
 
     # 2. Missing required columns rejected
     res_missing_col = client.post(
         "/api/customers/import",
-        data={"file": (io.BytesIO(b"name,phone,age\nJohn,+919999900001,30\n"), "bad_cols.csv")},
-        content_type="multipart/form-data"
+        files={"file": ("bad_cols.csv", io.BytesIO(b"name,phone,age\nJohn,+919999900001,30\n"), "text/csv")},
     )
     assert res_missing_col.status_code == 400
-    assert "Missing required CSV column" in res_missing_col.get_json()["message"]
+    assert "Missing required CSV column" in res_missing_col.json()["message"]
 
     # 3. Mixed valid, duplicate (against DB & intra-CSV), and invalid rows
     csv_payload = "\n".join([
@@ -220,11 +218,10 @@ def test_csv_bulk_import_validation_duplicates_and_ml_scoring(client, db_session
 
     res_imp = client.post(
         "/api/customers/import",
-        data={"file": (io.BytesIO(csv_payload.encode("utf-8")), "batch.csv")},
-        content_type="multipart/form-data"
+        files={"file": ("batch.csv", io.BytesIO(csv_payload.encode("utf-8")), "text/csv")},
     )
     assert res_imp.status_code == 200
-    report = res_imp.get_json()["import_report"]
+    report = res_imp.json()["import_report"]
     assert report["total_rows"] == 5
     assert report["imported_count"] == 2
     assert report["duplicates_skipped"] == 2
@@ -236,17 +233,17 @@ def test_csv_bulk_import_validation_duplicates_and_ml_scoring(client, db_session
     # Check report endpoint
     res_rep = client.get(f"/api/customers/import/{import_id}")
     assert res_rep.status_code == 200
-    assert res_rep.get_json()["import_report"]["imported_count"] == 2
+    assert res_rep.json()["import_report"]["imported_count"] == 2
 
     # Check rejected CSV download
     res_rej = client.get(f"/api/customers/import/{import_id}/rejected")
     assert res_rej.status_code == 200
-    rej_text = res_rej.data.decode("utf-8")
+    rej_text = res_rej.text
     assert "duplicate" in rej_text
     assert "invalid" in rej_text
     assert "space_pilot" in rej_text
 
-    # Verify imported customers exist in SQLite
+    # Verify imported customers exist in DB
     imported_kavya = db_session.query(Customer).filter_by(phone="+91 98333 44001").first()
     imported_dev = db_session.query(Customer).filter_by(phone="+91 98333 44002").first()
     assert imported_kavya is not None
@@ -260,16 +257,16 @@ def test_csv_bulk_import_validation_duplicates_and_ml_scoring(client, db_session
         "target_calls": 30
     })
     assert res_camp.status_code == 201
-    camp_id = res_camp.get_json()["campaign"]["id"]
+    camp_id = res_camp.json()["campaign"]["id"]
 
     res_launch = client.post(f"/api/campaigns/{camp_id}/launch", json={})
     assert res_launch.status_code == 200
-    launch_data = res_launch.get_json()["data"]
+    launch_data = res_launch.json()["data"]
     assert launch_data["total_customers_scored"] >= 27
 
     res_prio = client.get(f"/api/campaigns/{camp_id}/prioritized-customers?page=1&page_size=100")
     assert res_prio.status_code == 200
-    prio_customers = res_prio.get_json()["customers"]
+    prio_customers = res_prio.json()["customers"]
     scored_ids = {c["customer_id"]: c for c in prio_customers}
 
     assert kavya_id in scored_ids

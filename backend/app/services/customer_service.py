@@ -1,13 +1,5 @@
 """
 Customer Management & Bulk CSV Import Service for CampaignIQ
-PS-8 Banking Call Center Intelligence System
-
-Provides:
-1. Strict schema & ML-feature validation for manual entry and CSV import
-2. Duplicate customer detection (normalized phone matching)
-3. Safe transactional CSV bulk import with detailed row-level error reporting
-4. Downloadable CSV template and rejected-rows error report generation
-5. Dynamic customer status resolution from operational tables (CallLog, Assignment, Prediction)
 """
 
 import csv
@@ -18,50 +10,41 @@ import uuid
 from collections import OrderedDict
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy.orm import Session
 from sqlalchemy import desc
+from sqlalchemy.orm import Session
 
-from models import Customer, Campaign, Prediction, Assignment, CallLog, FollowUp, User
-from ml_engine import batch_score_customers
-from assignment_service import auto_assign_customers_for_campaign
-
-# ---------------------------------------------------------------------------
-# VALIDATION CONSTANTS (Aligned strictly with trained XGBoost preprocessor)
-# ---------------------------------------------------------------------------
+from ..ml.ml_engine import batch_score_customers
+from ..models import Assignment, CallLog, Campaign, Customer, FollowUp, Prediction, User
+from .assignment_service import auto_assign_customers_for_campaign
 
 VALID_JOBS = {
     "admin.", "blue-collar", "entrepreneur", "housemaid", "management",
     "retired", "self-employed", "services", "student", "technician",
-    "unemployed", "unknown"
+    "unemployed", "unknown",
 }
 
 VALID_MARITAL = {"divorced", "married", "single", "unknown"}
 
 VALID_EDUCATION = {
     "basic.4y", "basic.6y", "basic.9y", "high.school", "illiterate",
-    "professional.course", "university.degree", "unknown"
+    "professional.course", "university.degree", "unknown",
 }
 
 VALID_YES_NO_UNKNOWN = {"no", "yes", "unknown"}
-
 VALID_CONTACT = {"cellular", "telephone"}
-
 VALID_MONTHS = {"mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"}
-
 VALID_DAYS = {"mon", "tue", "wed", "thu", "fri"}
-
 VALID_POUTCOME = {"failure", "nonexistent", "success"}
-
 PLACEHOLDER_STRINGS = {"string", "none", "null", "undefined", "nan", "n/a", "na"}
 
 REQUIRED_FIELDS = [
     "name", "phone", "age", "job", "marital",
-    "education", "default", "housing", "loan"
+    "education", "default", "housing", "loan",
 ]
 
 OPTIONAL_FIELDS = [
     "contact", "month", "day_of_week", "campaign", "pdays", "previous", "poutcome",
-    "emp_var_rate", "cons_price_idx", "cons_conf_idx", "euribor3m", "nr_employed"
+    "emp_var_rate", "cons_price_idx", "cons_conf_idx", "euribor3m", "nr_employed",
 ]
 
 TEMPLATE_HEADERS = REQUIRED_FIELDS + OPTIONAL_FIELDS
@@ -81,13 +64,8 @@ MAX_CSV_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB
 MAX_CSV_ROWS = 2000
 MAX_STORED_IMPORT_REPORTS = 50
 
-# Bounded in-memory store for CSV import reports & rejected row downloads
 _IMPORT_REPORTS: "OrderedDict[str, Dict[str, Any]]" = OrderedDict()
 
-
-# ---------------------------------------------------------------------------
-# HELPER UTILITIES
-# ---------------------------------------------------------------------------
 
 def normalize_phone(phone: str) -> str:
     """Normalizes a phone string for duplicate detection."""
@@ -147,20 +125,14 @@ def _parse_float(val: Any, field_name: str, min_val: float, max_val: float) -> f
     return parsed
 
 
-# ---------------------------------------------------------------------------
-# CUSTOMER PAYLOAD VALIDATION
-# ---------------------------------------------------------------------------
-
 def validate_customer_payload(raw: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], Dict[str, str]]:
     """
     Validates and normalizes a single customer record against DB and ML pipeline rules.
     Explicitly ignores 'duration' to prevent target leakage.
-    Returns (cleaned_dict, errors_dict). If errors_dict is non-empty, cleaned_dict is None.
     """
     errors: Dict[str, str] = {}
     data: Dict[str, Any] = {}
 
-    # Normalize alias keys if present
     normalized_raw: Dict[str, Any] = {}
     for k, v in (raw or {}).items():
         if k is None:
@@ -168,11 +140,9 @@ def validate_customer_payload(raw: Dict[str, Any]) -> Tuple[Optional[Dict[str, A
         clean_k = str(k).strip().lower()
         mapped_k = CSV_COLUMN_ALIASES.get(clean_k, clean_k)
         if mapped_k == "duration":
-            # Strictly exclude duration from customer records / ML features
             continue
         normalized_raw[mapped_k] = v
 
-    # 1. Name
     name_val = normalized_raw.get("name")
     if name_val is None or str(name_val).strip() == "":
         errors["name"] = "Customer name is required."
@@ -183,7 +153,6 @@ def validate_customer_payload(raw: Dict[str, Any]) -> Tuple[Optional[Dict[str, A
         else:
             data["name"] = name_str
 
-    # 2. Phone
     phone_val = normalized_raw.get("phone")
     if phone_val is None or str(phone_val).strip() == "":
         errors["phone"] = "Phone number is required."
@@ -197,7 +166,6 @@ def validate_customer_payload(raw: Dict[str, Any]) -> Tuple[Optional[Dict[str, A
         else:
             data["phone"] = phone_str
 
-    # 3. Age
     age_val = normalized_raw.get("age")
     if _is_missing(age_val):
         errors["age"] = "Age is required."
@@ -207,7 +175,6 @@ def validate_customer_payload(raw: Dict[str, Any]) -> Tuple[Optional[Dict[str, A
         except ValueError as exc:
             errors["age"] = str(exc)
 
-    # 4. Required Categoricals
     cat_specs = [
         ("job", VALID_JOBS),
         ("marital", VALID_MARITAL),
@@ -227,7 +194,6 @@ def validate_customer_payload(raw: Dict[str, Any]) -> Tuple[Optional[Dict[str, A
             else:
                 data[field] = cleaned
 
-    # 5. Optional Categoricals
     opt_cat_specs = [
         ("contact", VALID_CONTACT),
         ("month", VALID_MONTHS),
@@ -245,7 +211,6 @@ def validate_customer_payload(raw: Dict[str, Any]) -> Tuple[Optional[Dict[str, A
             else:
                 data[field] = cleaned
 
-    # 6. Optional Numerics
     opt_int_specs = [
         ("campaign", 1, 100, 1),
         ("pdays", 0, 999, 999),
@@ -286,7 +251,7 @@ def validate_customer_payload(raw: Dict[str, Any]) -> Tuple[Optional[Dict[str, A
 def find_duplicate_customer(
     db: Session,
     phone: str,
-    exclude_customer_id: Optional[int] = None
+    exclude_customer_id: Optional[int] = None,
 ) -> Optional[Customer]:
     """Finds an existing customer matching the normalized phone number."""
     target_norm = normalize_phone(phone)
@@ -303,15 +268,8 @@ def find_duplicate_customer(
     return None
 
 
-# ---------------------------------------------------------------------------
-# CUSTOMER STATUS & ENRICHMENT
-# ---------------------------------------------------------------------------
-
 def compute_customer_statuses(db: Session, customer_ids: List[int]) -> Dict[int, Dict[str, Any]]:
-    """
-    Computes live operational status, campaign context, and latest ML priority
-    for a batch of customer IDs using CallLog, Assignment, Prediction, and Campaign tables.
-    """
+    """Computes live operational status, campaign context, and latest ML priority for customer IDs."""
     if not customer_ids:
         return {}
 
@@ -324,12 +282,11 @@ def compute_customer_statuses(db: Session, customer_ids: List[int]) -> Dict[int,
             "campaign_id": None,
             "campaign_name": None,
             "pending_followups": 0,
-            "calls_count": 0
+            "calls_count": 0,
         }
         for cid in customer_ids
     }
 
-    # Seed campaign context from Customer.campaign_id if present
     cust_camps = (
         db.query(Customer.id, Customer.campaign_id, Campaign.name)
         .outerjoin(Campaign, Customer.campaign_id == Campaign.id)
@@ -341,7 +298,6 @@ def compute_customer_statuses(db: Session, customer_ids: List[int]) -> Dict[int,
             status_map[cid]["campaign_id"] = camp_id
             status_map[cid]["campaign_name"] = camp_name
 
-    # Call logs (latest per customer)
     calls = (
         db.query(CallLog, Campaign.name)
         .outerjoin(Campaign, CallLog.campaign_id == Campaign.id)
@@ -358,7 +314,6 @@ def compute_customer_statuses(db: Session, customer_ids: List[int]) -> Dict[int,
             entry["campaign_id"] = log.campaign_id
             entry["campaign_name"] = camp_name
 
-    # Assignments (latest per customer)
     assignments = (
         db.query(Assignment, User, Campaign.name)
         .join(User, Assignment.agent_id == User.id)
@@ -382,7 +337,6 @@ def compute_customer_statuses(db: Session, customer_ids: List[int]) -> Dict[int,
             elif assign.status == "completed":
                 entry["customer_status"] = "Completed"
 
-    # Predictions (latest per customer)
     preds = (
         db.query(Prediction, Campaign.name)
         .outerjoin(Campaign, Prediction.campaign_id == Campaign.id)
@@ -401,7 +355,6 @@ def compute_customer_statuses(db: Session, customer_ids: List[int]) -> Dict[int,
         if entry["customer_status"] == "New":
             entry["customer_status"] = "Prioritized"
 
-    # Pending follow-ups count
     followups = (
         db.query(FollowUp)
         .filter(FollowUp.customer_id.in_(customer_ids), FollowUp.status == "pending")
@@ -424,17 +377,13 @@ def enrich_customer_dict(cust: Customer, status_info: Optional[Dict[str, Any]] =
         "campaign_id": cust.campaign_id,
         "campaign_name": None,
         "pending_followups": 0,
-        "calls_count": 0
+        "calls_count": 0,
     }
     d.update(info)
     if d.get("campaign_id") is None and cust.campaign_id is not None:
         d["campaign_id"] = cust.campaign_id
     return d
 
-
-# ---------------------------------------------------------------------------
-# CSV TEMPLATE & BULK IMPORT
-# ---------------------------------------------------------------------------
 
 def generate_csv_template() -> str:
     """Generates a downloadable CSV template with headers matching the DB and ML schema."""
@@ -444,12 +393,12 @@ def generate_csv_template() -> str:
     writer.writerow([
         "Anjali Menon", "+91 98201 22001", 34, "admin.", "married",
         "university.degree", "no", "yes", "no", "cellular", "may", "tue",
-        1, 999, 0, "nonexistent", 1.1, 93.994, -36.4, 4.857, 5191.0
+        1, 999, 0, "nonexistent", 1.1, 93.994, -36.4, 4.857, 5191.0,
     ])
     writer.writerow([
         "Rajesh Khanna", "+91 98201 22002", 52, "management", "married",
         "university.degree", "no", "no", "no", "cellular", "aug", "thu",
-        2, 6, 1, "success", -1.7, 94.027, -38.3, 0.899, 4991.6
+        2, 6, 1, "success", -1.7, 94.027, -38.3, 0.899, 4991.6,
     ])
     return output.getvalue()
 
@@ -495,17 +444,9 @@ def process_csv_import(
     file_bytes: bytes,
     filename: str,
     db: Session,
-    campaign_id: Optional[int] = None
+    campaign_id: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """
-    Validates and imports customer records from an uploaded CSV file inside a safe transaction.
-    When campaign_id is provided:
-    - Requires an active campaign.
-    - Associates imported customers with that campaign.
-    - Automatically runs batch XGBoost prediction in chunks and saves non-duplicate Predictions.
-    - Automatically assigns prioritized customers to active agents with workload balancing.
-    Returns an import, prediction, and assignment summary report.
-    """
+    """Validates and imports customer records from an uploaded CSV inside a safe transaction."""
     campaign_obj = None
     if campaign_id is not None:
         campaign_obj = db.query(Campaign).filter_by(id=campaign_id).first()
@@ -526,7 +467,6 @@ def process_csv_import(
     if len(file_bytes) > MAX_CSV_SIZE_BYTES:
         raise ValueError("CSV file exceeds the maximum allowed size of 5 MB.")
 
-    # Reject binary content (null bytes)
     if b"\x00" in file_bytes:
         raise ValueError("Invalid CSV content: binary data detected.")
 
@@ -542,7 +482,6 @@ def process_csv_import(
     if not reader.fieldnames:
         raise ValueError("CSV file is missing a header row.")
 
-    # Normalize header names using aliases
     normalized_headers = []
     for h in reader.fieldnames:
         if h is None:
@@ -563,7 +502,6 @@ def process_csv_import(
     if len(rows) > MAX_CSV_ROWS:
         raise ValueError(f"CSV file exceeds the maximum limit of {MAX_CSV_ROWS} rows per upload.")
 
-    # Preload existing normalized phones from DB for fast duplicate detection
     existing_phones = {
         normalize_phone(p[0])
         for p in db.query(Customer.phone).all()
@@ -576,8 +514,7 @@ def process_csv_import(
     duplicates_skipped = 0
     invalid_rows_count = 0
 
-    for idx, raw_row in enumerate(rows, start=2):  # Row 1 is CSV header
-        # Map keys via alias and strip values
+    for idx, raw_row in enumerate(rows, start=2):
         mapped_row: Dict[str, Any] = {}
         for k, v in raw_row.items():
             if k is None:
@@ -596,7 +533,7 @@ def process_csv_import(
                 "row_number": idx,
                 "type": "invalid",
                 "reason": reason,
-                "raw_data": mapped_row
+                "raw_data": mapped_row,
             })
             continue
 
@@ -607,7 +544,7 @@ def process_csv_import(
                 "row_number": idx,
                 "type": "duplicate",
                 "reason": f"Duplicate phone number already exists in database ({cleaned['phone']}).",
-                "raw_data": mapped_row
+                "raw_data": mapped_row,
             })
             continue
 
@@ -617,7 +554,7 @@ def process_csv_import(
                 "row_number": idx,
                 "type": "duplicate",
                 "reason": f"Duplicate phone number repeated within CSV ({cleaned['phone']}).",
-                "raw_data": mapped_row
+                "raw_data": mapped_row,
             })
             continue
 
@@ -626,13 +563,12 @@ def process_csv_import(
             cleaned["campaign_id"] = campaign_id
         valid_customers.append(Customer(**cleaned))
 
-    # Safe transactional chunked bulk insert
     imported_count = 0
-    BATCH_SIZE = 100
+    batch_size = 100
     if valid_customers:
         try:
-            for start in range(0, len(valid_customers), BATCH_SIZE):
-                chunk = valid_customers[start:start + BATCH_SIZE]
+            for start in range(0, len(valid_customers), batch_size):
+                chunk = valid_customers[start:start + batch_size]
                 db.add_all(chunk)
                 db.flush()
             db.commit()
@@ -643,7 +579,6 @@ def process_csv_import(
             db.rollback()
             raise RuntimeError(f"Database transaction failed during CSV import: {str(exc)}")
 
-    # Automatic batch ML prediction & balanced agent assignment when campaign_id is active
     predicted_count = 0
     failed_predictions = 0
     prediction_failures: List[Dict[str, Any]] = []
@@ -657,8 +592,8 @@ def process_csv_import(
             for row in db.query(Prediction.customer_id).filter_by(campaign_id=campaign_id).all()
         }
 
-        for start in range(0, len(valid_customers), BATCH_SIZE):
-            chunk = valid_customers[start:start + BATCH_SIZE]
+        for start in range(0, len(valid_customers), batch_size):
+            chunk = valid_customers[start:start + batch_size]
             scored_chunk, chunk_failures = batch_score_customers(
                 chunk, campaign_id=campaign_id, return_failures=True
             )
@@ -678,7 +613,7 @@ def process_csv_import(
                     subscription_probability=item["subscription_probability"],
                     priority=item["priority"],
                     predicted_outcome=item["predicted_outcome"],
-                    missing_features_count=item["missing_features_count"]
+                    missing_features_count=item["missing_features_count"],
                 )
                 db.add(pred)
                 predicted_count += 1
@@ -691,7 +626,7 @@ def process_csv_import(
             assignment_summary = auto_assign_customers_for_campaign(
                 campaign_id=campaign_id,
                 customer_ids=predicted_customer_ids,
-                db=db
+                db=db,
             )
 
     import_id = str(uuid.uuid4())
@@ -709,7 +644,7 @@ def process_csv_import(
         "prediction_failures": prediction_failures,
         "priority_breakdown": priority_breakdown,
         "assignment_summary": assignment_summary,
-        "rejected_rows": rejected_rows
+        "rejected_rows": rejected_rows,
     }
     _store_import_report(report)
     return report

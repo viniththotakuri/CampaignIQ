@@ -1,41 +1,32 @@
 """
 ML Intelligence Engine for CampaignIQ
-PS-8 Banking Call Center Intelligence System
-
-Integrates your friend's trained XGBoost models and preprocessors directly
-from model_loader.py without modifying the trained .pkl artifacts.
-
-Features:
-- Single & batch customer data preparation (mapping DB fields to training schema)
-- Leakage prevention (duration strictly omitted)
-- Feature engineering (was_previously_contacted, had_previous_campaign)
-- Missingness-aware model selection (Original XGBoost vs Missingness-Aware V2)
-- Probability scoring and priority categorization (High, Medium, Low)
+Integrates the preserved trained XGBoost models and preprocessors directly
+from model_loader.py without modifying or retraining the .pkl artifacts.
 """
- 
-import pandas as pd
+
+import logging
 import numpy as np
+import pandas as pd
 
 pd.set_option("future.no_silent_downcasting", True)
 
-from model_loader import (
+from .model_loader import (
     original_model,
     original_preprocessor,
     v2_model,
-    v2_preprocessor
+    v2_preprocessor,
 )
 
-# --------------------------------------------------
-# FEATURE DEFINITIONS (Exact match to model training)
-# --------------------------------------------------
+logger = logging.getLogger(__name__)
 
+# Feature definitions matching model training exactly (duration strictly omitted)
 OPTIONAL_FEATURES = [
     "contact", "month", "day_of_week", "campaign",
     "pdays", "previous", "poutcome",
     "emp.var.rate", "cons.price.idx", "cons.conf.idx",
     "euribor3m", "nr.employed",
     "was_previously_contacted",
-    "had_previous_campaign"
+    "had_previous_campaign",
 ]
 
 FEATURES = [
@@ -45,7 +36,7 @@ FEATURES = [
     "emp.var.rate", "cons.price.idx", "cons.conf.idx",
     "euribor3m", "nr.employed",
     "was_previously_contacted",
-    "had_previous_campaign"
+    "had_previous_campaign",
 ]
 
 NUMERIC_FEATURES = [
@@ -53,20 +44,20 @@ NUMERIC_FEATURES = [
     "emp.var.rate", "cons.price.idx", "cons.conf.idx",
     "euribor3m", "nr.employed",
     "was_previously_contacted",
-    "had_previous_campaign"
+    "had_previous_campaign",
 ]
 
 VALIDATION_THRESHOLDS = {
     "Original XGBoost": {
         "Complete": 0.73046,
         "10% missing": 0.55532,
-        "25% missing": 0.55385
+        "25% missing": 0.55385,
     },
     "Missingness-Aware V2": {
         "40% missing": 0.66003,
         "60% missing": 0.58101,
-        "100% missing": 0.49670
-    }
+        "100% missing": 0.49670,
+    },
 }
 
 
@@ -80,47 +71,39 @@ def prepare_customer_data(raw_records):
 
     df = pd.DataFrame(raw_records)
 
-    # Rename database/API fields to match model training dataset column names
     rename_mapping = {
         "emp_var_rate": "emp.var.rate",
         "cons_price_idx": "cons.price.idx",
         "cons_conf_idx": "cons.conf.idx",
-        "nr_employed": "nr.employed"
+        "nr_employed": "nr.employed",
     }
     df = df.rename(columns=rename_mapping)
-
-    # Convert None and empty strings to NaN
     df = df.replace({None: np.nan, "": np.nan}).infer_objects(copy=False)
 
-    # Ensure required columns exist
     for col in FEATURES:
         if col not in df.columns:
             df[col] = np.nan
 
-    # Feature engineering: was_previously_contacted
     if "pdays" in df.columns:
         df["was_previously_contacted"] = np.where(
             df["pdays"].isna(),
             np.nan,
-            (df["pdays"] != 999).astype(float)
+            (df["pdays"] != 999).astype(float),
         )
     else:
         df["was_previously_contacted"] = np.nan
 
-    # Feature engineering: had_previous_campaign
     if "previous" in df.columns:
         df["had_previous_campaign"] = np.where(
             df["previous"].isna(),
             np.nan,
-            (df["previous"] > 0).astype(float)
+            (df["previous"] > 0).astype(float),
         )
     else:
         df["had_previous_campaign"] = np.nan
 
-    # Strict feature ordering matching training
     df = df[FEATURES].copy()
 
-    # Coerce numeric fields
     for col in NUMERIC_FEATURES:
         df[col] = pd.to_numeric(df[col], errors="coerce")
 
@@ -172,7 +155,7 @@ def choose_model(row_series):
         "scenario": scenario,
         "threshold": threshold,
         "missing_count": missing_count,
-        "missing_percentage": round(missing_pct, 2)
+        "missing_percentage": round(missing_pct, 2),
     }
 
 
@@ -202,6 +185,9 @@ def predict_single(customer_dict):
     model = selection["model"]
     preprocessor = selection["preprocessor"]
 
+    if model is None or preprocessor is None:
+        raise RuntimeError(f"ML model or preprocessor for {selection['model_name']} is not loaded.")
+
     processed = preprocessor.transform(data)
     probability = float(model.predict_proba(processed)[0][1])
 
@@ -218,7 +204,7 @@ def predict_single(customer_dict):
         "subscription_percentage": round(probability * 100, 2),
         "predicted_outcome": prediction,
         "priority": priority,
-        "validation_threshold": threshold
+        "validation_threshold": threshold,
     }
 
 
@@ -227,13 +213,10 @@ def batch_score_customers(customer_records, campaign_id=None, return_failures=Fa
     Batches scoring across multiple customer database records using vectorized
     chunked inference grouped by missingness-aware model route, with safe
     per-row fallback so individual malformed records never abort a batch.
-    Returns a list of prediction dictionaries ranked by priority and probability
-    (or (results, failures) if return_failures=True).
     """
     if not customer_records:
         return ([], []) if return_failures else []
 
-    # Format customer records into dicts
     records_data = []
     customer_ids = []
     for c in customer_records:
@@ -245,7 +228,6 @@ def batch_score_customers(customer_records, campaign_id=None, return_failures=Fa
     results = []
     failures = []
 
-    # Group row indices by (model_name, scenario) so preprocessor/model run in vectorized batches
     groups = {}
     selections_by_idx = {}
     for idx, row in df_prepared.iterrows():
@@ -266,17 +248,17 @@ def batch_score_customers(customer_records, campaign_id=None, return_failures=Fa
             "subscription_probability": round(prob, 4),
             "priority": priority,
             "predicted_outcome": outcome,
-            "missing_features_count": selection["missing_count"]
+            "missing_features_count": selection["missing_count"],
         }
 
-    CHUNK_SIZE = 100
-    for key, idx_list in groups.items():
+    chunk_size = 100
+    for _, idx_list in groups.items():
         first_sel = selections_by_idx[idx_list[0]]
         model = first_sel["model"]
         preprocessor = first_sel["preprocessor"]
 
-        for start in range(0, len(idx_list), CHUNK_SIZE):
-            chunk_indices = idx_list[start:start + CHUNK_SIZE]
+        for start in range(0, len(idx_list), chunk_size):
+            chunk_indices = idx_list[start:start + chunk_size]
             chunk_df = df_prepared.loc[chunk_indices]
 
             try:
@@ -289,7 +271,6 @@ def batch_score_customers(customer_records, campaign_id=None, return_failures=Fa
                     sel = selections_by_idx[row_idx]
                     results.append(_build_pred_record(cust_id, sel, float(prob)))
             except Exception:
-                # Fallback to per-row scoring so valid rows in the chunk still succeed
                 for row_idx in chunk_indices:
                     cust_id = customer_ids[row_idx]
                     sel = selections_by_idx[row_idx]
@@ -301,11 +282,9 @@ def batch_score_customers(customer_records, campaign_id=None, return_failures=Fa
                         prob = float(sel["model"].predict_proba(processed)[0][1])
                         results.append(_build_pred_record(cust_id, sel, prob))
                     except Exception as err:
-                        import logging
-                        logging.getLogger(__name__).warning(f"Failed to score customer ID {cust_id}: {err}")
+                        logger.warning("Failed to score customer ID %s: %s", cust_id, err)
                         failures.append({"customer_id": cust_id, "error": str(err)})
 
-    # Sort results by probability descending (High priority calling queue)
     priority_order = {"High": 1, "Medium": 2, "Low": 3}
     results.sort(
         key=lambda r: (priority_order.get(r["priority"], 99), -r["subscription_probability"])

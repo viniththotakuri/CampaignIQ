@@ -340,7 +340,7 @@ async function loadLeaderDashboard() {
     // 6 KPI Cards
     document.getElementById("kpiTotalCustomers").textContent = kpis.total_customers ?? kpis.total_pool;
     document.getElementById("kpiTotalCustomersSub").textContent =
-      state.overviewCampaignId ? `In selected campaign (${kpis.total_pool} global pool)` : `${kpis.total_pool} registered in SQLite DB`;
+      state.overviewCampaignId ? `In selected campaign (${kpis.total_pool} global pool)` : `${kpis.total_pool} registered in MySQL DB`;
 
     document.getElementById("kpiActiveCampaigns").textContent = kpis.active_campaigns ?? 0;
     document.getElementById("kpiActiveCampaignsSub").textContent = `Out of ${kpis.total_campaigns ?? 0} total campaigns`;
@@ -497,7 +497,7 @@ function renderRecentCampaignsTable(campaigns) {
 async function loadCustomerPool() {
   const tbody = document.getElementById("customersTableTbody");
   if (tbody) {
-    tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; padding: 2rem; color: var(--color-text-muted);"><span class="spinner-inline spinner-dark"></span> Loading customers from SQLite...</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; padding: 2rem; color: var(--color-text-muted);"><span class="spinner-inline spinner-dark"></span> Loading customers from database...</td></tr>`;
   }
   try {
     await syncCampaignDropdowns();

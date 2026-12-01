@@ -1,22 +1,16 @@
 """
 Campaign & Batch Prediction Service for CampaignIQ
-PS-8 Banking Call Center Intelligence System
-
-Orchestrates:
-1. Campaign creation and lifecycle management (draft, active, paused, completed)
-2. Batch ML scoring of database customers via friend's trained XGBoost pipeline
-3. Prioritizing and ranking customers into High, Medium, Low tiers
-4. Persisting prediction scores and audit metadata in the relational database
 """
- 
-from datetime import datetime, date
-from typing import List, Optional, Dict, Any, Tuple
-from sqlalchemy.orm import Session
+
+import math
+from datetime import date, datetime
+from typing import Any, Dict, List, Optional, Tuple
+
 from sqlalchemy import desc
+from sqlalchemy.orm import Session
 
-from models import Campaign, Customer, Prediction, Assignment, CallLog, User
-from ml_engine import batch_score_customers, predict_single
-
+from ..ml.ml_engine import batch_score_customers, predict_single
+from ..models import Assignment, CallLog, Campaign, Customer, Prediction, User
 
 VALID_CAMPAIGN_STATUSES = {"created", "draft", "active", "paused", "completed"}
 ALLOWED_STATUS_TRANSITIONS = {
@@ -58,15 +52,12 @@ def create_campaign(
     product: Optional[str] = "Term Deposit",
     start_date: Any = None,
     end_date: Any = None,
-    status: str = "created"
+    status: str = "created",
 ) -> Campaign:
-    """
-    Creates a new campaign in 'created' (or requested initial 'active'/'draft') status.
-    """
+    """Creates a new campaign in 'created' (or requested initial 'active'/'draft') status."""
     if not name or not name.strip():
         raise ValueError("Campaign name is required.")
 
-    # Verify user exists
     user = db.query(User).filter_by(id=created_by).first()
     if not user:
         raise ValueError(f"User with ID {created_by} does not exist.")
@@ -88,7 +79,7 @@ def create_campaign(
         start_date=parsed_start,
         end_date=parsed_end,
         status=normalized_status,
-        created_by=created_by
+        created_by=created_by,
     )
     db.add(campaign)
     db.commit()
@@ -102,13 +93,13 @@ def update_campaign(campaign_id: int, data: Dict[str, Any], db: Session) -> Camp
     if not campaign:
         raise ValueError(f"Campaign with ID {campaign_id} not found.")
 
-    if "name" in data:
+    if "name" in data and data.get("name") is not None:
         new_name = (data.get("name") or "").strip()
         if not new_name:
             raise ValueError("Campaign name is required.")
         campaign.name = new_name
 
-    if "product" in data:
+    if "product" in data and data.get("product") is not None:
         new_prod = (data.get("product") or "").strip()
         campaign.product = new_prod or "Term Deposit"
 
@@ -147,7 +138,7 @@ def transition_campaign_status(
     campaign_id: int,
     new_status: str,
     db: Session,
-    commit: bool = True
+    commit: bool = True,
 ) -> Campaign:
     """Enforces lifecycle transitions: Created -> Active -> Paused/Completed."""
     campaign = db.query(Campaign).filter_by(id=campaign_id).first()
@@ -178,7 +169,6 @@ def compute_campaign_performance(campaign: Campaign, db: Session) -> Dict[str, A
     """Computes real database performance metrics for a single campaign."""
     cid = campaign.id
 
-    # Distinct customers participating in this campaign across tables
     cust_ids = set()
     for (uid,) in db.query(Customer.id).filter(Customer.campaign_id == cid).all():
         cust_ids.add(uid)
@@ -231,11 +221,11 @@ def compute_campaign_performance(campaign: Campaign, db: Session) -> Dict[str, A
 def score_single_customer_for_campaign(
     customer: Customer,
     campaign_id: int,
-    db: Session
+    db: Session,
 ) -> Tuple[Prediction, Dict[str, Any]]:
     """
-    Automatically runs the existing XGBoost pipeline for a single customer
-    in the given campaign context, preventing duplicate prediction records.
+    Runs the existing XGBoost pipeline for a single customer in the given
+    campaign context, preventing duplicate prediction records.
     """
     existing_pred = (
         db.query(Prediction)
@@ -254,7 +244,7 @@ def score_single_customer_for_campaign(
         subscription_probability=res["subscription_probability"],
         priority=res["priority"],
         predicted_outcome=res["predicted_outcome"],
-        missing_features_count=res["missing_features_count"]
+        missing_features_count=res["missing_features_count"],
     )
     db.add(pred)
     db.flush()
@@ -264,22 +254,16 @@ def score_single_customer_for_campaign(
 def launch_campaign_with_batch_prioritization(
     campaign_id: int,
     db: Session,
-    customer_limit: Optional[int] = None
+    customer_limit: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
-    Main PS-8 intelligence workflow:
-    1. Validates campaign.
-    2. Fetches eligible customers from the database.
-    3. Runs the trained XGBoost model pipeline in batch mode.
-    4. Ranks customers by predicted subscription probability.
-    5. Saves predictions (probability, High/Medium/Low priority, scenario) in the DB.
-    6. Transitions campaign status to 'active'.
+    Scores eligible customers in batch via the existing XGBoost pipeline,
+    persists predictions, and transitions the campaign to 'active'.
     """
     campaign = db.query(Campaign).filter_by(id=campaign_id).first()
     if not campaign:
         raise ValueError(f"Campaign with ID {campaign_id} not found.")
 
-    # 1. Fetch eligible customer records for this campaign (own campaign customers + unassigned global pool)
     query = db.query(Customer).filter(
         (Customer.campaign_id == campaign_id) | (Customer.campaign_id.is_(None))
     )
@@ -290,13 +274,10 @@ def launch_campaign_with_batch_prioritization(
     if not customers:
         raise ValueError("No eligible customers available in the database to prioritize.")
 
-    # 2. Run background ML batch scoring using the XGBoost pipeline
     scored_results = batch_score_customers(customers, campaign_id=campaign_id)
 
-    # 3. Clean any existing predictions for this campaign to allow clean re-scoring
     db.query(Prediction).filter_by(campaign_id=campaign_id).delete()
 
-    # 4. Persist prioritized predictions
     priority_counts = {"High": 0, "Medium": 0, "Low": 0}
     total_prob = 0.0
 
@@ -309,23 +290,18 @@ def launch_campaign_with_batch_prioritization(
             subscription_probability=item["subscription_probability"],
             priority=item["priority"],
             predicted_outcome=item["predicted_outcome"],
-            missing_features_count=item["missing_features_count"]
+            missing_features_count=item["missing_features_count"],
         )
         db.add(pred)
         priority_counts[item["priority"]] = priority_counts.get(item["priority"], 0) + 1
         total_prob += item["subscription_probability"]
 
-    # 5. Transition campaign status to 'active'
     campaign.status = "active"
     db.commit()
     db.refresh(campaign)
 
-    # 5b. Verify prediction count matches scored eligible customers
     saved_predictions_count = db.query(Prediction).filter_by(campaign_id=campaign_id).count()
-
     avg_prob = round(total_prob / len(scored_results), 4) if scored_results else 0.0
-
-    # 6. Retrieve top 5 preview records for display
     top_preview = get_campaign_prioritized_customers(campaign_id, db, limit=5)
 
     return {
@@ -336,7 +312,7 @@ def launch_campaign_with_batch_prioritization(
         "priority_breakdown": priority_counts,
         "average_subscription_probability": avg_prob,
         "average_subscription_percentage": round(avg_prob * 100, 2),
-        "top_prioritized_preview": top_preview
+        "top_prioritized_preview": top_preview,
     }
 
 
@@ -347,14 +323,12 @@ def get_campaign_prioritized_customers(
     limit: Optional[int] = None,
     page: Optional[int] = None,
     page_size: Optional[int] = None,
-    return_metadata: bool = False
+    return_metadata: bool = False,
 ) -> Any:
     """
     Retrieves ranked customers for a campaign, ordered by subscription probability descending.
-    Supports both simple limit slicing and server-side pagination (page & page_size).
+    Supports both simple limit slicing and server-side pagination.
     """
-    import math
-
     campaign = db.query(Campaign).filter_by(id=campaign_id).first()
     campaign_name = campaign.name if campaign else None
 
@@ -363,7 +337,7 @@ def get_campaign_prioritized_customers(
         .join(Customer, Prediction.customer_id == Customer.id)
         .outerjoin(
             Assignment,
-            (Assignment.customer_id == Customer.id) & (Assignment.campaign_id == Prediction.campaign_id)
+            (Assignment.customer_id == Customer.id) & (Assignment.campaign_id == Prediction.campaign_id),
         )
         .outerjoin(User, Assignment.agent_id == User.id)
         .filter(Prediction.campaign_id == campaign_id)
@@ -417,7 +391,7 @@ def get_campaign_prioritized_customers(
             "page": effective_page,
             "page_size": effective_page_size,
             "total_pages": max(1, total_pages),
-            "customers": output
+            "customers": output,
         }
 
     return output

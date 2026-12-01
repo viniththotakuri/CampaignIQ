@@ -1,28 +1,21 @@
 """
 Workload Distribution & Calling Queue Service for CampaignIQ
-PS-8 Banking Call Center Intelligence System
-
-Implements:
-1. Smart Workload Distribution: Fairly distributes prioritized customers
-   across active calling agents based on capacity and priority (High first).
-2. Assignment Preview: Allows Team Leader to preview allocation before committing.
-3. Agent Queue & "Smart Next Call" recommendation algorithm.
 """
 
-from datetime import datetime
 from types import SimpleNamespace
-from typing import List, Dict, Any, Optional, Tuple
-from sqlalchemy.orm import Session
-from sqlalchemy import desc, func, select
+from typing import Any, Dict, List, Optional, Tuple
 
-from models import User, Customer, Campaign, Prediction, Assignment, CallLog, FollowUp, utc_now
-from ml_engine import batch_score_customers
+from sqlalchemy import desc, select
+from sqlalchemy.orm import Session
+
+from ..ml.ml_engine import batch_score_customers
+from ..models import Assignment, CallLog, Campaign, Customer, FollowUp, Prediction, User, utc_now
 
 
 def _get_unpredicted_eligible_customers(
     campaign_id: int,
     db: Session,
-    customer_ids: Optional[List[int]] = None
+    customer_ids: Optional[List[int]] = None,
 ) -> List[Customer]:
     """
     Finds eligible customers for a campaign (belonging to this campaign or the
@@ -34,7 +27,7 @@ def _get_unpredicted_eligible_customers(
     query = db.query(Customer).filter(
         (Customer.campaign_id == campaign_id) | (Customer.campaign_id.is_(None)),
         ~Customer.id.in_(pred_cids),
-        ~Customer.id.in_(assign_cids)
+        ~Customer.id.in_(assign_cids),
     )
     if customer_ids is not None:
         if not customer_ids:
@@ -47,12 +40,9 @@ def _get_unpredicted_eligible_customers(
 def score_unpredicted_customers_for_campaign(
     campaign_id: int,
     db: Session,
-    customer_ids: Optional[List[int]] = None
+    customer_ids: Optional[List[int]] = None,
 ) -> Tuple[List[Prediction], List[Dict[str, Any]]]:
-    """
-    Runs unpredicted eligible customers through the XGBoost ML pipeline and
-    persists non-duplicate Prediction records (probability %, priority tier).
-    """
+    """Runs unpredicted eligible customers through the XGBoost pipeline and saves Predictions."""
     unpredicted = _get_unpredicted_eligible_customers(
         campaign_id=campaign_id, db=db, customer_ids=customer_ids
     )
@@ -80,7 +70,7 @@ def score_unpredicted_customers_for_campaign(
             subscription_probability=item["subscription_probability"],
             priority=item["priority"],
             predicted_outcome=item["predicted_outcome"],
-            missing_features_count=item["missing_features_count"]
+            missing_features_count=item["missing_features_count"],
         )
         db.add(pred)
         created_preds.append(pred)
@@ -93,15 +83,12 @@ def score_unpredicted_customers_for_campaign(
 def _get_agent_workloads(
     db: Session,
     agent_ids: Optional[List[int]] = None,
-    include_inactive: bool = False
+    include_inactive: bool = False,
 ) -> List[Dict[str, Any]]:
-    """
-    Retrieves calling agents with their live active workload (pending + in_progress)
-    and capacity limits.
-    """
+    """Retrieves calling agents with their live active workload and capacity limits."""
     query = db.query(User).filter_by(role="agent")
     if not include_inactive:
-        query = query.filter(User.is_active == True)
+        query = query.filter(User.is_active == True)  # noqa: E712
     if agent_ids:
         query = query.filter(User.id.in_(agent_ids))
 
@@ -130,17 +117,11 @@ def _get_agent_workloads(
 
 
 def _simulate_balanced_allocation(
-    unassigned_preds: List[Prediction],
+    unassigned_preds: List[Any],
     agent_workloads: List[Dict[str, Any]],
-    max_per_agent: Optional[int] = None
+    max_per_agent: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """
-    Core least-loaded balanced allocation algorithm:
-    - Respects active agents and remaining capacity (max_capacity - active_workload).
-    - Respects optional max_per_agent cap for the current distribution run.
-    - Balances across agents by picking the eligible agent with the lowest
-      (current_active_workload, assigned_in_run, agent_id) for each prioritized lead.
-    """
+    """Least-loaded balanced allocation across active agents respecting capacities."""
     state_by_agent = {}
     for w in agent_workloads:
         state_by_agent[w["agent_id"]] = {
@@ -157,7 +138,7 @@ def _simulate_balanced_allocation(
             "low_priority": 0,
         }
 
-    allocations = []  # List of (Prediction, chosen_agent_id)
+    allocations = []
     for pred in unassigned_preds:
         eligible = [
             s for s in state_by_agent.values()
@@ -167,12 +148,11 @@ def _simulate_balanced_allocation(
         if not eligible:
             break
 
-        # Least-loaded balancing: pick agent with smallest total active load
         eligible.sort(
             key=lambda s: (
                 s["current_active_workload"] + s["simulated_total"],
                 s["simulated_total"],
-                s["agent_id"]
+                s["agent_id"],
             )
         )
         chosen = eligible[0]
@@ -195,12 +175,9 @@ def preview_workload_distribution(
     campaign_id: int,
     db: Session,
     agent_ids: Optional[List[int]] = None,
-    max_per_agent: Optional[int] = None
+    max_per_agent: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """
-    Simulates balanced assignment distribution without committing changes to the database.
-    Shows the Team Leader how many High, Medium, and Low priority customers each agent will get.
-    """
+    """Simulates balanced assignment distribution without committing changes to the database."""
     campaign = db.query(Campaign).filter_by(id=campaign_id).first()
     if not campaign:
         raise ValueError(f"Campaign with ID {campaign_id} not found.")
@@ -209,22 +186,18 @@ def preview_workload_distribution(
     if not agent_workloads:
         raise ValueError("No active calling agents available for assignment.")
 
-    assigned_select = (
-        select(Assignment.customer_id)
-        .filter_by(campaign_id=campaign_id)
-    )
+    assigned_select = select(Assignment.customer_id).filter_by(campaign_id=campaign_id)
 
     unassigned_predictions: List[Any] = list(
         db.query(Prediction)
         .filter(
             Prediction.campaign_id == campaign_id,
-            ~Prediction.customer_id.in_(assigned_select)
+            ~Prediction.customer_id.in_(assigned_select),
         )
         .order_by(desc(Prediction.subscription_probability))
         .all()
     )
 
-    # Also score any unassigned eligible customers who don't have a prediction yet (in-memory only)
     unpredicted_customers = _get_unpredicted_eligible_customers(campaign_id=campaign_id, db=db)
     predictions_to_generate = 0
     if unpredicted_customers:
@@ -235,7 +208,7 @@ def preview_workload_distribution(
                 SimpleNamespace(
                     customer_id=item["customer_id"],
                     priority=item["priority"],
-                    subscription_probability=item["subscription_probability"]
+                    subscription_probability=item["subscription_probability"],
                 )
             )
 
@@ -255,7 +228,7 @@ def preview_workload_distribution(
         "predictions_to_generate": predictions_to_generate,
         "total_to_assign": assigned_count,
         "remaining_unassigned": total_available - assigned_count,
-        "agent_distributions": sim["agent_states"]
+        "agent_distributions": sim["agent_states"],
     }
 
 
@@ -266,15 +239,9 @@ def assign_customers_balanced(
     agent_ids: Optional[List[int]] = None,
     max_per_agent: Optional[int] = None,
     allow_empty_or_no_capacity: bool = False,
-    score_unpredicted: bool = True
+    score_unpredicted: bool = True,
 ) -> Dict[str, Any]:
-    """
-    Commits balanced workload distribution to the database:
-    - Optionally scores any unassigned eligible customers lacking ML predictions first.
-    - Preserves all existing assignments (never duplicates (campaign_id, customer_id)).
-    - Assigns only to active agents with available capacity.
-    - Balances workload across agents by least active workload.
-    """
+    """Commits balanced workload distribution to the database."""
     campaign = db.query(Campaign).filter_by(id=campaign_id).first()
     if not campaign:
         raise ValueError(f"Campaign with ID {campaign_id} not found.")
@@ -291,7 +258,10 @@ def assign_customers_balanced(
     agent_workloads = _get_agent_workloads(db, agent_ids=agent_ids, include_inactive=False)
     if not agent_workloads:
         if allow_empty_or_no_capacity:
-            awaiting = db.query(Prediction).filter_by(campaign_id=campaign_id).count() - db.query(Assignment).filter_by(campaign_id=campaign_id).count()
+            awaiting = (
+                db.query(Prediction).filter_by(campaign_id=campaign_id).count()
+                - db.query(Assignment).filter_by(campaign_id=campaign_id).count()
+            )
             return {
                 "status": "success",
                 "campaign_id": campaign_id,
@@ -300,20 +270,17 @@ def assign_customers_balanced(
                 "awaiting_assignment": max(0, awaiting),
                 "assignments": [],
                 "agent_summary": [],
-                "note": "No active calling agents available; customers remain awaiting assignment."
+                "note": "No active calling agents available; customers remain awaiting assignment.",
             }
         raise ValueError("No active calling agents available for assignment.")
 
-    assigned_select = (
-        select(Assignment.customer_id)
-        .filter_by(campaign_id=campaign_id)
-    )
+    assigned_select = select(Assignment.customer_id).filter_by(campaign_id=campaign_id)
 
     pred_query = (
         db.query(Prediction)
         .filter(
             Prediction.campaign_id == campaign_id,
-            ~Prediction.customer_id.in_(assigned_select)
+            ~Prediction.customer_id.in_(assigned_select),
         )
     )
     if customer_ids is not None:
@@ -340,7 +307,7 @@ def assign_customers_balanced(
                 "awaiting_assignment": max(0, total_pred - total_assigned),
                 "assignments": [],
                 "agent_summary": [],
-                "note": "No unassigned prioritized customers to assign."
+                "note": "No unassigned prioritized customers to assign.",
             }
         raise ValueError("All prioritized customers for this campaign are already assigned.")
 
@@ -351,7 +318,6 @@ def assign_customers_balanced(
     assigned_per_agent = {w["agent_id"]: 0 for w in agent_workloads}
 
     for pred, chosen_agent_id in allocations:
-        # Guard against duplicate assignment
         exists = (
             db.query(Assignment)
             .filter_by(campaign_id=campaign_id, customer_id=pred.customer_id)
@@ -366,7 +332,7 @@ def assign_customers_balanced(
             agent_id=chosen_agent_id,
             status="pending",
             priority=pred.priority,
-            assigned_at=utc_now()
+            assigned_at=utc_now(),
         )
         db.add(assignment)
         db.flush()
@@ -410,20 +376,15 @@ def assign_customers_balanced(
         "awaiting_assignment": awaiting,
         "assignments": created_records,
         "agent_summary": agent_summary,
-        "note": note
+        "note": note,
     }
 
 
 def score_and_assign_unassigned_customers(
     db: Session,
-    campaign_id: Optional[int] = None
+    campaign_id: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """
-    Finds customers who are currently unassigned (globally across all campaigns if
-    campaign_id is omitted, or unassigned in the selected active campaign), passes any
-    unpredicted ones through the XGBoost ML pipeline to get their subscription percentage
-    and priority, saves Predictions, and assigns them to active agents using workload balancing.
-    """
+    """Finds unassigned customers, runs XGBoost ML scoring if needed, and assigns to active agents."""
     if campaign_id is not None:
         campaign = db.query(Campaign).filter_by(id=campaign_id).first()
         if not campaign:
@@ -433,7 +394,7 @@ def score_and_assign_unassigned_customers(
         target_cids = [
             c.id for c in db.query(Customer).filter(
                 (Customer.campaign_id == campaign_id) | (Customer.campaign_id.is_(None)),
-                ~Customer.id.in_(select(Assignment.customer_id).filter_by(campaign_id=campaign_id))
+                ~Customer.id.in_(select(Assignment.customer_id).filter_by(campaign_id=campaign_id)),
             ).all()
         ]
     else:
@@ -450,7 +411,7 @@ def score_and_assign_unassigned_customers(
         target_cids = [
             c.id for c in db.query(Customer).filter(
                 (Customer.campaign_id == campaign_id) | (Customer.campaign_id.is_(None)),
-                ~Customer.id.in_(assigned_anywhere)
+                ~Customer.id.in_(assigned_anywhere),
             ).all()
         ]
 
@@ -465,7 +426,7 @@ def score_and_assign_unassigned_customers(
             "awaiting_assignment": 0,
             "scored_customers": [],
             "agent_summary": [],
-            "message": "No unassigned customers found."
+            "message": "No unassigned customers found.",
         }
 
     result = assign_customers_balanced(
@@ -473,15 +434,14 @@ def score_and_assign_unassigned_customers(
         db=db,
         customer_ids=target_cids,
         allow_empty_or_no_capacity=True,
-        score_unpredicted=True
+        score_unpredicted=True,
     )
 
-    # Build enriched summary for each processed customer
     preds_map = {
         p.customer_id: p
         for p in db.query(Prediction).filter(
             Prediction.campaign_id == campaign_id,
-            Prediction.customer_id.in_(target_cids)
+            Prediction.customer_id.in_(target_cids),
         ).all()
     }
     assigns_map = {
@@ -490,7 +450,7 @@ def score_and_assign_unassigned_customers(
         .join(User, Assignment.agent_id == User.id)
         .filter(
             Assignment.campaign_id == campaign_id,
-            Assignment.customer_id.in_(target_cids)
+            Assignment.customer_id.in_(target_cids),
         ).all()
     }
     custs = db.query(Customer).filter(Customer.id.in_(target_cids)).all()
@@ -519,7 +479,7 @@ def score_and_assign_unassigned_customers(
         "awaiting_assignment": result.get("awaiting_assignment", 0),
         "scored_customers": scored_customers,
         "agent_summary": result.get("agent_summary", []),
-        "note": result.get("note")
+        "note": result.get("note"),
     }
 
 
@@ -527,7 +487,7 @@ def execute_workload_distribution(
     campaign_id: int,
     db: Session,
     agent_ids: Optional[List[int]] = None,
-    max_per_agent: Optional[int] = None
+    max_per_agent: Optional[int] = None,
 ) -> Dict[str, Any]:
     """Commits balanced workload distribution across active agents."""
     return assign_customers_balanced(
@@ -536,37 +496,32 @@ def execute_workload_distribution(
         customer_ids=None,
         agent_ids=agent_ids,
         max_per_agent=max_per_agent,
-        allow_empty_or_no_capacity=False
+        allow_empty_or_no_capacity=False,
     )
 
 
 def auto_assign_customers_for_campaign(
     campaign_id: int,
     customer_ids: List[int],
-    db: Session
+    db: Session,
 ) -> Dict[str, Any]:
-    """
-    Automatically assigns newly predicted customers to active agents using
-    workload balancing and capacity limits without failing if no agent has capacity.
-    """
+    """Automatically assigns newly predicted customers to active agents without failing on full capacity."""
     return assign_customers_balanced(
         campaign_id=campaign_id,
         db=db,
         customer_ids=customer_ids,
         agent_ids=None,
         max_per_agent=None,
-        allow_empty_or_no_capacity=True
+        allow_empty_or_no_capacity=True,
     )
 
 
 def reassign_customer_assignment(
     assignment_id: int,
     new_agent_id: int,
-    db: Session
+    db: Session,
 ) -> Dict[str, Any]:
-    """
-    Allows the Team Leader to manually reassign a customer assignment to another active agent.
-    """
+    """Allows the Team Leader to manually reassign a customer assignment to another active agent."""
     assignment = db.query(Assignment).filter_by(id=assignment_id).first()
     if not assignment:
         raise ValueError(f"Assignment with ID {assignment_id} not found.")
@@ -598,20 +553,16 @@ def get_agent_calling_queue(
     agent_id: int,
     db: Session,
     status_filter: Optional[str] = "pending",
-    campaign_id: Optional[int] = None
+    campaign_id: Optional[int] = None,
 ) -> List[Dict[str, Any]]:
-    """
-    Returns the agent's personalized calling queue with campaign context,
-    ML prediction probability, previous call history, and follow-up details.
-    Orders by High Priority first, then by subscription probability descending.
-    """
+    """Returns the agent's personalized calling queue ordered by priority and probability descending."""
     query = (
         db.query(Assignment, Customer, Prediction, Campaign)
         .join(Customer, Assignment.customer_id == Customer.id)
         .join(Campaign, Assignment.campaign_id == Campaign.id)
         .outerjoin(
             Prediction,
-            (Prediction.customer_id == Customer.id) & (Prediction.campaign_id == Assignment.campaign_id)
+            (Prediction.customer_id == Customer.id) & (Prediction.campaign_id == Assignment.campaign_id),
         )
         .filter(Assignment.agent_id == agent_id)
     )
@@ -624,12 +575,11 @@ def get_agent_calling_queue(
 
     records = query.all()
 
-    # Sort queue: High priority first, then descending probability
     priority_rank = {"High": 1, "Medium": 2, "Low": 3}
     records.sort(
         key=lambda r: (
             priority_rank.get(r[0].priority, 99),
-            -(r[2].subscription_probability if r[2] else 0.0)
+            -(r[2].subscription_probability if r[2] else 0.0),
         )
     )
 
@@ -721,7 +671,7 @@ def get_agent_calling_queue(
             "next_followup": next_fu,
             "subscription_probability": pred.subscription_probability if pred else None,
             "subscription_percentage": round(pred.subscription_probability * 100, 2) if pred else None,
-            "assigned_at": assign.assigned_at.isoformat() if assign.assigned_at else None
+            "assigned_at": assign.assigned_at.isoformat() if assign.assigned_at else None,
         })
 
     return output
@@ -735,19 +685,18 @@ def get_smart_next_recommended_call(agent_id: int, db: Session) -> Optional[Dict
     """
     now = utc_now()
 
-    # 1. Check for due / overdue follow-up callbacks
     due_followup = (
         db.query(FollowUp, Customer, Campaign, Prediction)
         .join(Customer, FollowUp.customer_id == Customer.id)
         .outerjoin(Campaign, FollowUp.campaign_id == Campaign.id)
         .outerjoin(
             Prediction,
-            (Prediction.customer_id == Customer.id) & (Prediction.campaign_id == FollowUp.campaign_id)
+            (Prediction.customer_id == Customer.id) & (Prediction.campaign_id == FollowUp.campaign_id),
         )
         .filter(
             FollowUp.agent_id == agent_id,
             FollowUp.status == "pending",
-            FollowUp.scheduled_date <= now
+            FollowUp.scheduled_date <= now,
         )
         .order_by(FollowUp.scheduled_date.asc())
         .first()
@@ -778,10 +727,9 @@ def get_smart_next_recommended_call(agent_id: int, db: Session) -> Optional[Dict
             "priority": pred.priority if pred else (assignment.priority if assignment else "High"),
             "subscription_probability": pred.subscription_probability if pred else None,
             "subscription_percentage": round(pred.subscription_probability * 100, 2) if pred else None,
-            "poutcome": cust.poutcome
+            "poutcome": cust.poutcome,
         }
 
-    # 2. Select top pending assigned customer
     pending_queue = get_agent_calling_queue(agent_id, db, status_filter="pending")
     if pending_queue:
         top_cust = pending_queue[0]

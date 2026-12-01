@@ -1,17 +1,18 @@
 """
-Pytest Configuration & Fixtures for CampaignIQ
-PS-8 Banking Call Center Intelligence System
+Pytest Configuration & Fixtures for CampaignIQ (FastAPI)
 """
 
 import os
 import sys
 import tempfile
 from pathlib import Path
-import pytest
 
-# Ensure isolated temporary SQLite database for test execution
+import pytest
+from fastapi.testclient import TestClient
+
+# Ensure isolated temporary SQLite database for automated test execution
 temp_dir = tempfile.gettempdir()
-test_db_path = Path(temp_dir) / "campaigniq_test_isolated.db"
+test_db_path = Path(temp_dir) / "campaigniq_fastapi_test_isolated.db"
 if test_db_path.exists():
     try:
         test_db_path.unlink()
@@ -25,9 +26,9 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent / "backend"
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from app import app
-from database import SessionLocal, init_db, engine
-from seed_data import seed_database
+from app.database import SessionLocal, engine, init_db  # noqa: E402
+from app.main import app  # noqa: E402
+from app.seed_data import seed_database  # noqa: E402
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -36,7 +37,6 @@ def setup_test_environment():
     init_db()
     seed_database()
     yield
-    # Clean up test database after all tests complete
     engine.dispose()
     try:
         if test_db_path.exists():
@@ -47,11 +47,9 @@ def setup_test_environment():
 
 @pytest.fixture
 def client():
-    """Provides Flask test client with test context."""
-    app.config["TESTING"] = True
-    with app.test_client() as client:
-        with app.app_context():
-            yield client
+    """Provides FastAPI TestClient with lifespan initialized."""
+    with TestClient(app) as test_client:
+        yield test_client
 
 
 @pytest.fixture

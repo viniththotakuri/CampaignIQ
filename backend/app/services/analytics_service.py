@@ -1,30 +1,21 @@
 """
 Operational Analytics & KPI Service for CampaignIQ
-PS-8 Banking Call Center Intelligence System
-
-Calculates live, database-driven metrics for:
-1. Team Leader Control Center (KPI cards, agent performance, conversion rates, Needs Attention queue)
-2. Calling Agent Workspace (personal metrics, daily progress, recent history)
-No fake or hardcoded values; all computed from real relational tables.
 """
 
-from datetime import datetime, timedelta
-from typing import Dict, Any, List
+from datetime import timedelta
+from typing import Any, Dict, Optional
+
+from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session
-from sqlalchemy import func, desc, select
 
-from models import User, Customer, Campaign, Prediction, Assignment, CallLog, FollowUp, utc_now
-from campaign_service import compute_campaign_performance
+from ..models import Assignment, CallLog, Campaign, Customer, FollowUp, Prediction, User, utc_now
+from .campaign_service import compute_campaign_performance
 
 
-def get_team_leader_analytics(db: Session, campaign_id: int = None) -> Dict[str, Any]:
-    """
-    Computes real-time operational KPIs for the Team Leader Dashboard.
-    Supports global view or filtering by campaign.
-    """
+def get_team_leader_analytics(db: Session, campaign_id: Optional[int] = None) -> Dict[str, Any]:
+    """Computes real-time operational KPIs for the Team Leader Dashboard."""
     now = utc_now()
 
-    # 1. Base query filters
     assign_query = db.query(Assignment)
     call_query = db.query(CallLog)
     pred_query = db.query(Prediction)
@@ -36,7 +27,6 @@ def get_team_leader_analytics(db: Session, campaign_id: int = None) -> Dict[str,
         pred_query = pred_query.filter(Prediction.campaign_id == campaign_id)
         fu_query = fu_query.filter(FollowUp.campaign_id == campaign_id)
 
-    # 2. KPI Metrics
     total_pool = db.query(Customer).count()
     customers_scored = pred_query.count()
     campaign_obj = db.query(Campaign).filter_by(id=campaign_id).first() if campaign_id else None
@@ -60,58 +50,38 @@ def get_team_leader_analytics(db: Session, campaign_id: int = None) -> Dict[str,
     pending_calls = assign_query.filter(Assignment.status == "pending").count()
     in_progress_calls = assign_query.filter(Assignment.status == "in_progress").count()
 
-    successful_subscriptions = (
-        call_query.filter(CallLog.call_outcome == "Subscribed").count()
-    )
+    successful_subscriptions = call_query.filter(CallLog.call_outcome == "Subscribed").count()
+    conversion_rate = round((successful_subscriptions / calls_completed) * 100, 2) if calls_completed > 0 else 0.0
+    target_progress = round((calls_completed / target_calls) * 100, 1) if target_calls > 0 else 0.0
 
-    conversion_rate = (
-        round((successful_subscriptions / calls_completed) * 100, 2)
-        if calls_completed > 0 else 0.0
-    )
-
-    target_progress = (
-        round((calls_completed / target_calls) * 100, 1)
-        if target_calls > 0 else 0.0
-    )
-
-    # Overdue and pending follow-ups
     pending_followups = fu_query.filter(FollowUp.status == "pending").count()
-    overdue_followups = (
-        fu_query.filter(
-            FollowUp.status == "pending",
-            FollowUp.scheduled_date < now
-        ).count()
-    )
+    overdue_followups = fu_query.filter(
+        FollowUp.status == "pending",
+        FollowUp.scheduled_date < now,
+    ).count()
 
-    # High priority metrics (scoped by campaign if specified)
     if campaign_id:
         called_cust_ids = select(CallLog.customer_id).filter(CallLog.campaign_id == campaign_id)
     else:
         called_cust_ids = select(CallLog.customer_id)
 
     high_priority_leads = pred_query.filter(Prediction.priority == "High").count()
-    high_priority_remaining = (
-        pred_query.filter(
-            Prediction.priority == "High",
-            ~Prediction.customer_id.in_(called_cust_ids)
-        ).count()
-    )
+    high_priority_remaining = pred_query.filter(
+        Prediction.priority == "High",
+        ~Prediction.customer_id.in_(called_cust_ids),
+    ).count()
 
-    # 2b. Priority Distribution (from Prediction records)
     priority_distribution = {
         "High": pred_query.filter(Prediction.priority == "High").count(),
         "Medium": pred_query.filter(Prediction.priority == "Medium").count(),
         "Low": pred_query.filter(Prediction.priority == "Low").count(),
     }
 
-    # 3. Call Outcome Distribution
     outcome_counts = {}
     valid_outcomes = ["Interested", "Not Interested", "Unreachable", "Follow-up Required", "Subscribed"]
     for outcome in valid_outcomes:
-        count = call_query.filter(CallLog.call_outcome == outcome).count()
-        outcome_counts[outcome] = count
+        outcome_counts[outcome] = call_query.filter(CallLog.call_outcome == outcome).count()
 
-    # 4. Agent Performance & Workload Table (strictly filtered by campaign when specified)
     agents = db.query(User).filter_by(role="agent").order_by(User.id.asc()).all()
     agent_performance = []
     for agent in agents:
@@ -148,18 +118,14 @@ def get_team_leader_analytics(db: Session, campaign_id: int = None) -> Dict[str,
             "pending_queue": agent_pending,
             "in_progress_queue": agent_in_prog,
             "successful_subscriptions": agent_subs,
-            "conversion_rate": agent_conv
+            "conversion_rate": agent_conv,
         })
 
-    # 5. Needs Attention Items
     needs_attention = []
-
-    overdue_records = (
-        fu_query.filter(
-            FollowUp.status == "pending",
-            FollowUp.scheduled_date < now
-        ).limit(5).all()
-    )
+    overdue_records = fu_query.filter(
+        FollowUp.status == "pending",
+        FollowUp.scheduled_date < now,
+    ).limit(5).all()
     for rec in overdue_records:
         cust = db.query(Customer).filter_by(id=rec.customer_id).first()
         agent = db.query(User).filter_by(id=rec.agent_id).first()
@@ -169,7 +135,7 @@ def get_team_leader_analytics(db: Session, campaign_id: int = None) -> Dict[str,
             "message": f"Overdue callback with {cust.name if cust else 'Customer'} assigned to {agent.full_name if agent else 'Agent'}.",
             "due_date": rec.scheduled_date.isoformat(),
             "customer_id": rec.customer_id,
-            "agent_id": rec.agent_id
+            "agent_id": rec.agent_id,
         })
 
     if total_assigned < total_customers and high_priority_remaining > 0:
@@ -177,7 +143,7 @@ def get_team_leader_analytics(db: Session, campaign_id: int = None) -> Dict[str,
             "type": "unassigned_high_priority",
             "severity": "medium",
             "message": f"{high_priority_remaining} high-priority customers remain unassigned or uncontacted in the active campaign.",
-            "count": high_priority_remaining
+            "count": high_priority_remaining,
         })
 
     for a in agent_performance:
@@ -186,10 +152,9 @@ def get_team_leader_analytics(db: Session, campaign_id: int = None) -> Dict[str,
                 "type": "workload_imbalance",
                 "severity": "warning",
                 "message": f"Agent {a['agent_name']} has an elevated queue of {a['pending_queue']} pending calls.",
-                "agent_id": a["agent_id"]
+                "agent_id": a["agent_id"],
             })
 
-    # 6. Campaign Performance & Recent Campaign Activities
     if campaign_id and campaign_obj:
         campaigns_list = [campaign_obj]
     else:
@@ -197,7 +162,6 @@ def get_team_leader_analytics(db: Session, campaign_id: int = None) -> Dict[str,
 
     campaign_performance = [compute_campaign_performance(c, db) for c in campaigns_list]
     if not campaign_id:
-        # Prioritize campaigns with actual calling/subscription activity, then active/recent campaigns
         campaign_performance.sort(
             key=lambda c: (
                 1 if c["completed_calls"] > 0 else 0,
@@ -212,7 +176,6 @@ def get_team_leader_analytics(db: Session, campaign_id: int = None) -> Dict[str,
         )
         campaign_performance = campaign_performance[:10]
 
-    # 7. Recent Call Activities
     recent_call_rows = (
         call_query.join(Customer, CallLog.customer_id == Customer.id)
         .join(User, CallLog.agent_id == User.id)
@@ -236,10 +199,9 @@ def get_team_leader_analytics(db: Session, campaign_id: int = None) -> Dict[str,
             "call_outcome": log.call_outcome,
             "duration_seconds": log.duration_seconds,
             "remarks": log.remarks,
-            "called_at": log.called_at.isoformat() if log.called_at else None
+            "called_at": log.called_at.isoformat() if log.called_at else None,
         })
 
-    # 8. Customer Summary Card Data (scoped by campaign if filtered)
     if campaign_id:
         prioritized_distinct = db.query(func.count(func.distinct(Prediction.customer_id))).filter(Prediction.campaign_id == campaign_id).scalar() or 0
         recent_customers_count = db.query(Customer).filter(Customer.campaign_id == campaign_id, Customer.created_at >= (now - timedelta(days=7))).count()
@@ -252,7 +214,7 @@ def get_team_leader_analytics(db: Session, campaign_id: int = None) -> Dict[str,
         "prioritized_customers": prioritized_distinct,
         "assigned_customers": assigned_distinct,
         "unassigned_customers": unassigned_customers,
-        "new_customers_7d": recent_customers_count
+        "new_customers_7d": recent_customers_count,
     }
 
     return {
@@ -279,7 +241,7 @@ def get_team_leader_analytics(db: Session, campaign_id: int = None) -> Dict[str,
             "high_priority_customers": priority_distribution["High"],
             "medium_priority_customers": priority_distribution["Medium"],
             "low_priority_customers": priority_distribution["Low"],
-            "high_priority_remaining": high_priority_remaining
+            "high_priority_remaining": high_priority_remaining,
         },
         "priority_distribution": priority_distribution,
         "outcome_distribution": outcome_counts,
@@ -288,14 +250,12 @@ def get_team_leader_analytics(db: Session, campaign_id: int = None) -> Dict[str,
         "campaign_performance": campaign_performance,
         "recent_calls": recent_calls,
         "customer_summary": customer_summary,
-        "needs_attention": needs_attention
+        "needs_attention": needs_attention,
     }
 
 
 def get_agent_personal_analytics(agent_id: int, db: Session) -> Dict[str, Any]:
-    """
-    Computes personal metrics and calling history for a Calling Agent.
-    """
+    """Computes personal metrics and calling history for a Calling Agent."""
     total_assigned = db.query(Assignment).filter_by(agent_id=agent_id).count()
     pending_queue = db.query(Assignment).filter_by(agent_id=agent_id, status="pending").count()
     in_progress = db.query(Assignment).filter_by(agent_id=agent_id, status="in_progress").count()
@@ -307,18 +267,9 @@ def get_agent_personal_analytics(agent_id: int, db: Session) -> Dict[str, Any]:
         .count()
     )
 
-    conversion_rate = (
-        round((successful_subscriptions / calls_completed) * 100, 2)
-        if calls_completed > 0 else 0.0
-    )
+    conversion_rate = round((successful_subscriptions / calls_completed) * 100, 2) if calls_completed > 0 else 0.0
+    followups_due = db.query(FollowUp).filter_by(agent_id=agent_id, status="pending").count()
 
-    followups_due = (
-        db.query(FollowUp)
-        .filter_by(agent_id=agent_id, status="pending")
-        .count()
-    )
-
-    # Recent call logs
     recent_logs = (
         db.query(CallLog, Customer, Campaign.name)
         .join(Customer, CallLog.customer_id == Customer.id)
@@ -341,7 +292,7 @@ def get_agent_personal_analytics(agent_id: int, db: Session) -> Dict[str, Any]:
             "call_outcome": log.call_outcome,
             "duration_seconds": log.duration_seconds,
             "remarks": log.remarks,
-            "called_at": log.called_at.isoformat() if log.called_at else None
+            "called_at": log.called_at.isoformat() if log.called_at else None,
         })
 
     return {
@@ -352,7 +303,7 @@ def get_agent_personal_analytics(agent_id: int, db: Session) -> Dict[str, Any]:
             "calls_completed": calls_completed,
             "successful_subscriptions": successful_subscriptions,
             "conversion_rate": conversion_rate,
-            "followups_due": followups_due
+            "followups_due": followups_due,
         },
-        "recent_call_history": history
+        "recent_call_history": history,
     }

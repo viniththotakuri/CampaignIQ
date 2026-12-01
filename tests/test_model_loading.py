@@ -5,7 +5,7 @@ Verifies your friend's trained XGBoost models and preprocessor pipelines
 
 from pathlib import Path
 import pytest
-from model_loader import (
+from app.ml.model_loader import (
     original_model,
     original_preprocessor,
     v2_model,

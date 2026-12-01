@@ -1,27 +1,10 @@
 """
-Database Seeder for CampaignIQ
-PS-8 Banking Call Center Intelligence System
-
-Seeds:
-1. Team Leader and Calling Agent accounts (with securely hashed passwords)
-2. Realistic banking customers matching the UCI Bank Marketing benchmark
-3. Ensures idempotency: safely skips existing records without duplicating
+Database Seeder for CampaignIQ (FastAPI + MySQL/SQLAlchemy)
+Initializes tables and seeds default team users and benchmark UCI customers idempotently.
 """
 
-import sys
-from pathlib import Path
-from datetime import datetime
-
-# Add current directory to path
-sys.path.append(str(Path(__file__).resolve().parent))
-
-from database import SessionLocal, init_db
-from models import User, Customer, Campaign
-
-
-# --------------------------------------------------
-# DEFAULT CALL CENTER TEAM USERS
-# --------------------------------------------------
+from .database import SessionLocal, init_db
+from .models import Customer, User
 
 DEFAULT_USERS = [
     {
@@ -639,17 +622,10 @@ SAMPLE_CUSTOMERS = [
 
 
 def seed_database():
-    """
-    Initializes tables and seeds users and benchmark customers.
-    Safe to run repeatedly without duplicate records.
-    """
+    """Initializes tables and seeds users and benchmark customers safely without duplicates."""
     init_db()
     db = SessionLocal()
-
-    print("\n========== SEEDING DATABASE ==========")
-
     try:
-        # 1. Seed Call Center Users
         users_added = 0
         for user_data in DEFAULT_USERS:
             existing_user = db.query(User).filter_by(username=user_data["username"]).first()
@@ -659,68 +635,34 @@ def seed_database():
                     full_name=user_data["full_name"],
                     role=user_data["role"],
                     email=user_data["email"],
-                    is_active=True
+                    is_active=True,
                 )
                 new_user.set_password(user_data["password"])
                 db.add(new_user)
                 users_added += 1
-                print(f"  [+] Added User: {user_data['username']} ({user_data['role']})")
-            else:
-                print(f"  [.] User already exists: {user_data['username']}")
-
         db.commit()
 
-        # 2. Seed Benchmark Customers
         customers_added = 0
         for cust_data in SAMPLE_CUSTOMERS:
             existing_cust = db.query(Customer).filter_by(phone=cust_data["phone"]).first()
             if not existing_cust:
-                new_cust = Customer(
-                    name=cust_data["name"],
-                    phone=cust_data["phone"],
-                    age=cust_data["age"],
-                    job=cust_data["job"],
-                    marital=cust_data["marital"],
-                    education=cust_data["education"],
-                    default=cust_data["default"],
-                    housing=cust_data["housing"],
-                    loan=cust_data["loan"],
-                    contact=cust_data["contact"],
-                    month=cust_data["month"],
-                    day_of_week=cust_data["day_of_week"],
-                    campaign=cust_data["campaign"],
-                    pdays=cust_data["pdays"],
-                    previous=cust_data["previous"],
-                    poutcome=cust_data["poutcome"],
-                    emp_var_rate=cust_data["emp_var_rate"],
-                    cons_price_idx=cust_data["cons_price_idx"],
-                    cons_conf_idx=cust_data["cons_conf_idx"],
-                    euribor3m=cust_data["euribor3m"],
-                    nr_employed=cust_data["nr_employed"]
-                )
-                db.add(new_cust)
+                db.add(Customer(**cust_data))
                 customers_added += 1
-            else:
-                pass  # Skip duplicate
-
         db.commit()
-        print(f"  [+] Added {customers_added} benchmark customers (Total in DB: {db.query(Customer).count()})")
 
-        print("========== SEEDING COMPLETE ==========\n")
         return {
             "users_added": users_added,
             "total_users": db.query(User).count(),
             "customers_added": customers_added,
-            "total_customers": db.query(Customer).count()
+            "total_customers": db.query(Customer).count(),
         }
-
-    except Exception as e:
+    except Exception:
         db.rollback()
-        print(f"Error seeding database: {e}")
-        raise e
+        raise
     finally:
         db.close()
 
 
 if __name__ == "__main__":
-    seed_database()
+    summary = seed_database()
+    print("Seed summary:", summary)

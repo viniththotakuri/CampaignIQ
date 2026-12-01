@@ -16,6 +16,12 @@ ENV/
 .env.local
 .env.*.local
 
+# Database backups & local SQLite files
+backup/
+*.db
+*.sqlite
+*.sqlite3
+
 # Jupyter
 .ipynb_checkpoints/
 
