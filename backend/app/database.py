@@ -6,7 +6,7 @@ Supports MySQL (via PyMySQL and environment variables) as well as SQLite for iso
 import os
 from pathlib import Path
 from urllib.parse import quote_plus
-
+import ssl
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import declarative_base, sessionmaker
@@ -48,9 +48,15 @@ DATABASE_URL = build_database_url()
 IS_SQLITE = DATABASE_URL.startswith("sqlite")
 
 engine_kwargs = {"echo": False}
+
 if IS_SQLITE:
-    engine_kwargs["connect_args"] = {"check_same_thread": False}
+    engine_kwargs["connect_args"] = {
+        "check_same_thread": False
+    }
 else:
+    engine_kwargs["connect_args"] = {
+        "ssl": ssl.create_default_context()
+    }
     engine_kwargs["pool_pre_ping"] = True
     engine_kwargs["pool_recycle"] = 3600
     engine_kwargs["pool_size"] = 10
