@@ -258,13 +258,13 @@ def find_duplicate_customer(
     if not target_norm:
         return None
 
-    query = db.query(Customer)
+    query = db.query(Customer.id, Customer.name, Customer.phone)
     if exclude_customer_id is not None:
         query = query.filter(Customer.id != exclude_customer_id)
 
-    for existing in query.all():
-        if normalize_phone(existing.phone) == target_norm:
-            return existing
+    for cid, cname, cphone in query.all():
+        if normalize_phone(cphone) == target_norm:
+            return db.query(Customer).filter_by(id=cid).first()
     return None
 
 

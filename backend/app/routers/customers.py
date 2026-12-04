@@ -5,7 +5,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Body, Depends, File, Form, Query, UploadFile
 from fastapi.responses import JSONResponse, Response
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
@@ -67,7 +67,11 @@ def api_list_customers(
     poutcome_filter = poutcome.strip()
     status_filter = status.strip()
 
-    total_pool = db.query(Customer).count()
+    has_filters = any([
+        campaign_filter, search_term, job_filter, education_filter,
+        marital_filter, housing_filter, loan_filter, poutcome_filter,
+    ])
+
     query = db.query(Customer)
 
     if campaign_filter:
@@ -109,22 +113,27 @@ def api_list_customers(
         query = query.filter(Customer.poutcome == poutcome_filter)
 
     order_col = Customer.id.desc() if sort.strip() == "newest" else Customer.id.asc()
-    all_matching = query.order_by(order_col).all()
-    matching_ids = [c.id for c in all_matching]
-    status_map = compute_customer_statuses(db, matching_ids)
 
     if status_filter:
+        total_pool = int(db.query(func.count(Customer.id)).scalar() or 0)
+        all_matching = query.order_by(order_col).all()
+        matching_ids = [c.id for c in all_matching]
+        status_map = compute_customer_statuses(db, matching_ids)
         filtered_customers = [
             c for c in all_matching
             if status_map.get(c.id, {}).get("customer_status", "New").lower() == status_filter.lower()
         ]
+        total_count = len(filtered_customers)
+        total_pages = math.ceil(total_count / page_size) if total_count > 0 else 1
+        start_idx = (page - 1) * page_size
+        page_customers = filtered_customers[start_idx:start_idx + page_size]
     else:
-        filtered_customers = all_matching
-
-    total_count = len(filtered_customers)
-    total_pages = math.ceil(total_count / page_size) if total_count > 0 else 1
-    start_idx = (page - 1) * page_size
-    page_customers = filtered_customers[start_idx:start_idx + page_size]
+        total_count = int(query.count() or 0)
+        total_pool = total_count if not has_filters else int(db.query(func.count(Customer.id)).scalar() or 0)
+        total_pages = math.ceil(total_count / page_size) if total_count > 0 else 1
+        start_idx = (page - 1) * page_size
+        page_customers = query.order_by(order_col).offset(start_idx).limit(page_size).all()
+        status_map = compute_customer_statuses(db, [c.id for c in page_customers])
 
     enriched = [
         enrich_customer_dict(c, status_map.get(c.id))

@@ -1,6 +1,6 @@
 """Prediction ORM model (ML model outputs, probabilities, priority scoring)."""
 
-from sqlalchemy import Column, DateTime, Float, ForeignKey, Integer, String
+from sqlalchemy import Column, DateTime, Float, ForeignKey, Index, Integer, String
 from sqlalchemy.orm import relationship
 
 from ..database import Base
@@ -20,6 +20,11 @@ class Prediction(Base):
     predicted_outcome = Column(Integer, nullable=False)  # 1 or 0
     missing_features_count = Column(Integer, default=0, nullable=False)
     created_at = Column(DateTime, default=utc_now, nullable=False)
+
+    __table_args__ = (
+        Index("ix_predictions_campaign_priority", "campaign_id", "priority"),
+        Index("ix_predictions_campaign_customer", "campaign_id", "customer_id"),
+    )
 
     # Relationships
     customer = relationship("Customer", back_populates="predictions")

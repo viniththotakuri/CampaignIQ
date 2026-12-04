@@ -37,7 +37,24 @@ const state = {
   selectedCsvFile: null,
   lastImportId: null,
   viewingCustomerId: null,
-  charts: {}
+  charts: {},
+  chartSignatures: {},
+  agentQueueById: {},
+  viewRequestSeq: {},
+  agentTabLoaded: { team: false, assignments: false },
+  campaignsCache: {
+    data: null,
+    fetchedAt: 0,
+    ttlMs: 30000,
+    inFlight: null
+  },
+  analyticsCache: {
+    key: null,
+    data: null,
+    fetchedAt: 0,
+    ttlMs: 15000,
+    inFlight: null
+  }
 };
 
 // ============================================================================
@@ -225,8 +242,11 @@ function setAgentManagementTab(tabName, shouldLoad = true) {
   if (assignPanel) assignPanel.classList.toggle("active", tabName === "assignments");
 
   if (shouldLoad) {
-    if (tabName === "assignments") loadAssignments();
-    else loadAgents();
+    if (tabName === "assignments") {
+      if (!state.agentTabLoaded.assignments) loadAssignments();
+    } else if (!state.agentTabLoaded.team) {
+      loadAgents();
+    }
   }
 }
 
@@ -245,8 +265,11 @@ function loadViewData(viewId) {
       loadPrioritizationView();
       break;
     case "agents":
-      loadAgents();
-      loadAssignments();
+      if (state.activeAgentTab === "assignments") {
+        loadAssignments();
+      } else {
+        loadAgents();
+      }
       break;
     case "calls":
       loadCallLogs();
@@ -276,63 +299,149 @@ function loadViewData(viewId) {
 }
 
 // ============================================================================
-// 1. OVERVIEW DASHBOARD
+// 1. OVERVIEW DASHBOARD & REUSABLE CLIENT CACHE
 // ============================================================================
 
-async function syncCampaignDropdowns() {
-  try {
-    const data = await apiRequest("/api/campaigns", { suppressToast: true });
-    const campaigns = data.campaigns || [];
+function nextRequestToken(viewKey) {
+  state.viewRequestSeq[viewKey] = (state.viewRequestSeq[viewKey] || 0) + 1;
+  return state.viewRequestSeq[viewKey];
+}
 
-    if (campaigns.length && !campaigns.some(c => c.id === state.activeCampaignId)) {
-      const firstActive = campaigns.find(c => c.status === "active") || campaigns[0];
-      state.activeCampaignId = firstActive.id;
-    }
+function isLatestRequest(viewKey, token) {
+  return state.viewRequestSeq[viewKey] === token;
+}
 
-    const overviewSelect = document.getElementById("overviewCampaignFilter");
-    if (overviewSelect) {
-      const currentVal = state.overviewCampaignId;
-      overviewSelect.innerHTML = `<option value="">All Campaigns (Global)</option>` +
-        campaigns.map(c => `<option value="${c.id}" ${String(c.id) === String(currentVal) ? "selected" : ""}>${escapeHtml(c.name)} (${c.status.toUpperCase()})</option>`).join("");
-    }
+function invalidateDataCaches({ campaigns = true, analytics = true } = {}) {
+  if (campaigns) {
+    state.campaignsCache.data = null;
+    state.campaignsCache.fetchedAt = 0;
+  }
+  if (analytics) {
+    state.analyticsCache.key = null;
+    state.analyticsCache.data = null;
+    state.analyticsCache.fetchedAt = 0;
+  }
+  state.agentTabLoaded.team = false;
+  state.agentTabLoaded.assignments = false;
+}
 
-    const prioSelect = document.getElementById("selectPrioritizationCampaign");
-    if (prioSelect) {
-      prioSelect.innerHTML = campaigns.map(c => `<option value="${c.id}" ${c.id === state.activeCampaignId ? "selected" : ""}>${escapeHtml(c.name)} (${c.total_prioritized} scored)</option>`).join("");
-    }
+function applyCampaignDropdowns(campaigns) {
+  if (campaigns.length && !campaigns.some(c => c.id === state.activeCampaignId)) {
+    const firstActive = campaigns.find(c => c.status === "active") || campaigns[0];
+    state.activeCampaignId = firstActive.id;
+  }
 
-    const custCampFilter = document.getElementById("filterCustCampaign");
-    if (custCampFilter) {
-      const cur = state.customerFilters.campaign_id || "";
-      custCampFilter.innerHTML = `<option value="">All Campaigns</option>` +
-        campaigns.map(c => `<option value="${c.id}" ${String(c.id) === String(cur) ? "selected" : ""}>${escapeHtml(c.name)}</option>`).join("");
-    }
+  const overviewSelect = document.getElementById("overviewCampaignFilter");
+  if (overviewSelect) {
+    const currentVal = state.overviewCampaignId;
+    overviewSelect.innerHTML = `<option value="">All Campaigns (Global)</option>` +
+      campaigns.map(c => `<option value="${c.id}" ${String(c.id) === String(currentVal) ? "selected" : ""}>${escapeHtml(c.name)} (${c.status.toUpperCase()})</option>`).join("");
+  }
 
-    const assignCampFilter = document.getElementById("assignmentsCampaignFilter");
-    if (assignCampFilter) {
-      const cur = state.assignmentsCampaignId || "";
-      assignCampFilter.innerHTML = `<option value="">All Campaigns</option>` +
-        campaigns.map(c => `<option value="${c.id}" ${String(c.id) === String(cur) ? "selected" : ""}>${escapeHtml(c.name)} (${c.status.toUpperCase()})</option>`).join("");
-    }
+  const prioSelect = document.getElementById("selectPrioritizationCampaign");
+  if (prioSelect) {
+    prioSelect.innerHTML = campaigns.map(c => `<option value="${c.id}" ${c.id === state.activeCampaignId ? "selected" : ""}>${escapeHtml(c.name)} (${c.total_prioritized} scored)</option>`).join("");
+  }
 
-    const agentQueueCampFilter = document.getElementById("agentQueueCampaignFilter");
-    if (agentQueueCampFilter) {
-      const cur = state.agentQueueCampaignId || "";
-      agentQueueCampFilter.innerHTML = `<option value="">All Campaigns</option>` +
-        campaigns.map(c => `<option value="${c.id}" ${String(c.id) === String(cur) ? "selected" : ""}>${escapeHtml(c.name)}</option>`).join("");
-    }
+  const custCampFilter = document.getElementById("filterCustCampaign");
+  if (custCampFilter) {
+    const cur = state.customerFilters.campaign_id || "";
+    custCampFilter.innerHTML = `<option value="">All Campaigns</option>` +
+      campaigns.map(c => `<option value="${c.id}" ${String(c.id) === String(cur) ? "selected" : ""}>${escapeHtml(c.name)}</option>`).join("");
+  }
 
-    return campaigns;
-  } catch (err) {
-    return [];
+  const assignCampFilter = document.getElementById("assignmentsCampaignFilter");
+  if (assignCampFilter) {
+    const cur = state.assignmentsCampaignId || "";
+    assignCampFilter.innerHTML = `<option value="">All Campaigns</option>` +
+      campaigns.map(c => `<option value="${c.id}" ${String(c.id) === String(cur) ? "selected" : ""}>${escapeHtml(c.name)} (${c.status.toUpperCase()})</option>`).join("");
+  }
+
+  const agentQueueCampFilter = document.getElementById("agentQueueCampaignFilter");
+  if (agentQueueCampFilter) {
+    const cur = state.agentQueueCampaignId || "";
+    agentQueueCampFilter.innerHTML = `<option value="">All Campaigns</option>` +
+      campaigns.map(c => `<option value="${c.id}" ${String(c.id) === String(cur) ? "selected" : ""}>${escapeHtml(c.name)}</option>`).join("");
   }
 }
 
-async function loadLeaderDashboard() {
+async function fetchCampaignsCached(force = false, suppressToast = true) {
+  const cache = state.campaignsCache;
+  const now = Date.now();
+  if (!force && cache.data && (now - cache.fetchedAt) < cache.ttlMs) {
+    return cache.data;
+  }
+  if (!force && cache.inFlight) {
+    return cache.inFlight;
+  }
+
+  const reqPromise = apiRequest("/api/campaigns", { suppressToast })
+    .then(data => {
+      const campaigns = data.campaigns || [];
+      cache.data = campaigns;
+      cache.fetchedAt = Date.now();
+      return campaigns;
+    })
+    .finally(() => {
+      if (cache.inFlight === reqPromise) {
+        cache.inFlight = null;
+      }
+    });
+
+  cache.inFlight = reqPromise;
+  return reqPromise;
+}
+
+async function syncCampaignDropdowns(force = false) {
   try {
-    await syncCampaignDropdowns();
-    const campQuery = state.overviewCampaignId ? `?campaign_id=${state.overviewCampaignId}` : "";
-    const data = await apiRequest(`/api/analytics/leader-dashboard${campQuery}`);
+    const campaigns = await fetchCampaignsCached(force, true);
+    applyCampaignDropdowns(campaigns);
+    return campaigns;
+  } catch (err) {
+    return state.campaignsCache.data || [];
+  }
+}
+
+async function fetchLeaderAnalyticsCached(campaignId = "", force = false) {
+  const cache = state.analyticsCache;
+  const key = String(campaignId || "");
+  const now = Date.now();
+  if (!force && cache.data && cache.key === key && (now - cache.fetchedAt) < cache.ttlMs) {
+    return cache.data;
+  }
+  if (!force && cache.inFlight && cache.inFlightKey === key) {
+    return cache.inFlight;
+  }
+
+  const campQuery = key ? `?campaign_id=${encodeURIComponent(key)}` : "";
+  const reqPromise = apiRequest(`/api/analytics/leader-dashboard${campQuery}`)
+    .then(data => {
+      cache.key = key;
+      cache.data = data;
+      cache.fetchedAt = Date.now();
+      return data;
+    })
+    .finally(() => {
+      if (cache.inFlight === reqPromise) {
+        cache.inFlight = null;
+        cache.inFlightKey = null;
+      }
+    });
+
+  cache.inFlight = reqPromise;
+  cache.inFlightKey = key;
+  return reqPromise;
+}
+
+async function loadLeaderDashboard(forceRefresh = false) {
+  const token = nextRequestToken("leader-dashboard");
+  try {
+    const [, data] = await Promise.all([
+      syncCampaignDropdowns(forceRefresh),
+      fetchLeaderAnalyticsCached(state.overviewCampaignId, forceRefresh)
+    ]);
+    if (!isLatestRequest("leader-dashboard", token)) return;
+
     const analytics = data.analytics;
     const kpis = analytics.kpis;
     const custSummary = analytics.customer_summary || {};
@@ -434,6 +543,22 @@ async function loadLeaderDashboard() {
     renderRecentCampaignsTable(analytics.campaign_performance || []);
   } catch (err) {
     console.error("Leader dashboard load error", err);
+    const needsContainer = document.getElementById("needsAttentionContainer");
+    if (needsContainer && needsContainer.textContent.includes("Loading")) {
+      needsContainer.innerHTML = `<div class="empty-state" style="padding: 1.5rem;"><p>Unable to load dashboard telemetry. Click Refresh to retry.</p></div>`;
+    }
+    const workloadStrip = document.getElementById("dashboardAgentWorkloadStrip");
+    if (workloadStrip && workloadStrip.textContent.includes("Loading")) {
+      workloadStrip.innerHTML = `<div class="empty-state" style="padding: 1rem;">Unable to load agent workload.</div>`;
+    }
+    const callsTbody = document.getElementById("recentCallsTbody");
+    if (callsTbody && callsTbody.textContent.includes("Loading")) {
+      callsTbody.innerHTML = `<tr><td colspan="4" style="text-align: center; color: var(--color-text-muted); padding: 1.5rem;">Unable to load recent calls.</td></tr>`;
+    }
+    const campsTbody = document.getElementById("dashboardCampaignsTbody");
+    if (campsTbody && campsTbody.textContent.includes("Loading")) {
+      campsTbody.innerHTML = `<tr><td colspan="4" style="text-align: center; color: var(--color-text-muted); padding: 1.5rem;">Unable to load campaigns.</td></tr>`;
+    }
   }
 }
 
@@ -495,12 +620,12 @@ function renderRecentCampaignsTable(campaigns) {
 // ============================================================================
 
 async function loadCustomerPool() {
+  const token = nextRequestToken("customers");
   const tbody = document.getElementById("customersTableTbody");
   if (tbody) {
     tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; padding: 2rem; color: var(--color-text-muted);"><span class="spinner-inline spinner-dark"></span> Loading customers from database...</td></tr>`;
   }
   try {
-    await syncCampaignDropdowns();
     const page = state.customerPoolPage || 1;
     const pageSize = state.customerPoolPageSize || 10;
     const f = state.customerFilters;
@@ -516,7 +641,11 @@ async function loadCustomerPool() {
     if (f.housing) params.set("housing", f.housing);
     if (f.status) params.set("status", f.status);
 
-    const data = await apiRequest(`/api/customers?${params.toString()}`);
+    const [, data] = await Promise.all([
+      syncCampaignDropdowns(false),
+      apiRequest(`/api/customers?${params.toString()}`)
+    ]);
+    if (!isLatestRequest("customers", token)) return;
     const customers = data.customers || [];
 
     const totalPoolBadge = document.getElementById("customersTotalPoolBadge");
@@ -820,6 +949,7 @@ async function submitCustomerForm(e) {
     if (!isEdit && payload.campaign_id) {
       state.activeCampaignId = payload.campaign_id;
     }
+    invalidateDataCaches();
     showToast(res.message || (isEdit ? "Customer updated!" : "Customer added, scored, and assigned!"));
     closeModal("modalCustomerForm");
     loadCustomerPool();
@@ -857,6 +987,7 @@ async function scoreAndAssignUnassignedAction(campaignId = null) {
       method: "POST",
       body: campId ? { campaign_id: parseInt(campId, 10) } : {}
     });
+    invalidateDataCaches();
     showToast(res.message || "Unassigned customers scored and assigned!");
     loadViewData(state.activeView);
   } catch (err) {}
@@ -929,6 +1060,7 @@ async function confirmDeleteCustomer() {
 
   try {
     const res = await apiRequest(`/api/customers/${custId}`, { method: "DELETE" });
+    invalidateDataCaches();
     showToast(res.message || "Customer deleted.");
     closeModal("modalDeleteCustomer");
     loadCustomerPool();
@@ -1054,6 +1186,7 @@ async function submitCsvImport() {
 
     showToast(res.message || "CSV import, prediction & assignment completed!");
     if (report.imported_count > 0) {
+      invalidateDataCaches();
       loadCustomerPool();
     }
   } catch (err) {
@@ -1108,8 +1241,9 @@ async function changeCampaignStatus(campaignId, newStatus) {
       method: "POST",
       body: { status: newStatus }
     });
+    invalidateDataCaches();
     showToast(res.message || `Campaign updated to ${newStatus.toUpperCase()}.`);
-    await syncCampaignDropdowns();
+    await syncCampaignDropdowns(true);
     loadViewData(state.activeView);
   } catch (err) {}
 }
@@ -1163,11 +1297,16 @@ async function openCampaignPerformanceModal(campaignId) {
 }
 
 async function loadCampaigns() {
+  const token = nextRequestToken("campaigns");
+  const tbody = document.getElementById("allCampaignsTbody");
+  if (tbody && !tbody.children.length) {
+    tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; padding: 2rem; color: var(--color-text-muted);"><span class="spinner-inline spinner-dark"></span> Loading campaigns...</td></tr>`;
+  }
   try {
-    const data = await apiRequest("/api/campaigns");
-    const campaigns = data.campaigns || [];
+    const campaigns = await fetchCampaignsCached(false, false);
+    if (!isLatestRequest("campaigns", token)) return;
+    applyCampaignDropdowns(campaigns);
 
-    const tbody = document.getElementById("allCampaignsTbody");
     if (!campaigns.length) {
       tbody.innerHTML = `<tr><td colspan="8" class="empty-state">No campaigns found. Create your first campaign above.</td></tr>`;
       return;
@@ -1222,6 +1361,9 @@ async function loadCampaigns() {
     }).join("");
   } catch (err) {
     console.error("Error loading campaigns", err);
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="8" class="empty-state">Unable to load campaigns.</td></tr>`;
+    }
   }
 }
 
@@ -1229,6 +1371,7 @@ async function launchCampaignAction(campaignId) {
   try {
     showToast("Scoring customer pool via XGBoost ML models...", "info");
     const res = await apiRequest(`/api/campaigns/${campaignId}/launch`, { method: "POST" });
+    invalidateDataCaches();
     showToast(`Campaign scored! Prioritized ${res.data.total_customers_scored} customers.`);
     state.activeCampaignId = campaignId;
     if (state.activeView === "campaigns") loadCampaigns();
@@ -1245,11 +1388,20 @@ function viewCampaignPredictions(campaignId) {
 }
 
 async function loadPrioritizationView() {
-  await syncCampaignDropdowns();
-  await loadPredictions();
+  if (state.campaignsCache.data) {
+    await Promise.all([syncCampaignDropdowns(false), loadPredictions()]);
+  } else {
+    await syncCampaignDropdowns(false);
+    await loadPredictions();
+  }
 }
 
 async function loadPredictions() {
+  const token = nextRequestToken("predictions");
+  const tbody = document.getElementById("prioritizedCustomersTbody");
+  if (tbody) {
+    tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; padding: 2rem; color: var(--color-text-muted);"><span class="spinner-inline spinner-dark"></span> Loading prioritized queue...</td></tr>`;
+  }
   try {
     const priority = document.getElementById("selectPriorityFilter").value;
     const page = state.predictionsPage || 1;
@@ -1259,6 +1411,7 @@ async function loadPredictions() {
     if (priority) url += `&priority=${encodeURIComponent(priority)}`;
 
     const data = await apiRequest(url);
+    if (!isLatestRequest("predictions", token)) return;
     const customers = data.customers || [];
     const tbody = document.getElementById("prioritizedCustomersTbody");
     const pageInfo = document.getElementById("predictionsPageInfo");
@@ -1311,14 +1464,26 @@ async function loadPredictions() {
     `).join("");
   } catch (err) {
     console.error("Predictions load error", err);
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="8" class="empty-state">Unable to load prioritized customers.</td></tr>`;
+    }
   }
 }
 
 async function loadAssignments() {
+  const token = nextRequestToken("assignments");
+  const tbody = document.getElementById("assignmentsListTbody");
+  if (tbody && !tbody.children.length) {
+    tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; padding: 2rem; color: var(--color-text-muted);"><span class="spinner-inline spinner-dark"></span> Loading assignments...</td></tr>`;
+  }
   try {
-    await syncCampaignDropdowns();
     const campParam = state.assignmentsCampaignId ? `?campaign_id=${state.assignmentsCampaignId}` : "";
-    const data = await apiRequest(`/api/assignments${campParam}`);
+    const [, data] = await Promise.all([
+      syncCampaignDropdowns(false),
+      apiRequest(`/api/assignments${campParam}`)
+    ]);
+    if (!isLatestRequest("assignments", token)) return;
+    state.agentTabLoaded.assignments = true;
     const assignments = data.assignments || [];
     const summary = data.summary || {};
     const workloads = data.agent_workload || [];
@@ -1378,6 +1543,9 @@ async function loadAssignments() {
     `).join("");
   } catch (err) {
     console.error("Assignments load error", err);
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="8" class="empty-state">Unable to load assignments.</td></tr>`;
+    }
   }
 }
 
@@ -1411,10 +1579,10 @@ async function confirmManualReassign() {
       method: "POST",
       body: { agent_id: parseInt(newAgentId, 10) }
     });
+    invalidateDataCaches({ campaigns: false, analytics: true });
     showToast(res.message || "Customer reassigned.");
     closeModal("modalReassignCustomer");
     loadAssignments();
-    loadAgents();
   } catch (err) {}
 }
 
@@ -1424,17 +1592,23 @@ async function toggleAgentActive(agentId, currentActive) {
       method: "PUT",
       body: { is_active: !currentActive }
     });
+    invalidateDataCaches({ campaigns: false, analytics: true });
     showToast(res.message || "Agent status updated.");
     loadAgents();
-    loadAssignments();
   } catch (err) {}
 }
 
 async function loadAgents() {
+  const token = nextRequestToken("agents");
+  const tbody = document.getElementById("agentsListTbody");
+  if (tbody && !tbody.children.length) {
+    tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; padding: 2rem; color: var(--color-text-muted);"><span class="spinner-inline spinner-dark"></span> Loading agents...</td></tr>`;
+  }
   try {
     const data = await apiRequest("/api/agents");
+    if (!isLatestRequest("agents", token)) return;
+    state.agentTabLoaded.team = true;
     const agents = data.agents || [];
-    const tbody = document.getElementById("agentsListTbody");
 
     tbody.innerHTML = agents.map(a => {
       const load = a.active_workload ?? a.pending_load ?? 0;
@@ -1466,14 +1640,22 @@ async function loadAgents() {
     }).join("");
   } catch (err) {
     console.error("Agents load error", err);
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="8" class="empty-state">Unable to load agents.</td></tr>`;
+    }
   }
 }
 
 async function loadCallLogs() {
+  const token = nextRequestToken("calls");
+  const tbody = document.getElementById("callLogsTbody");
+  if (tbody && !tbody.children.length) {
+    tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; padding: 2rem; color: var(--color-text-muted);"><span class="spinner-inline spinner-dark"></span> Loading call logs...</td></tr>`;
+  }
   try {
     const data = await apiRequest("/api/calls");
+    if (!isLatestRequest("calls", token)) return;
     const calls = data.calls || [];
-    const tbody = document.getElementById("callLogsTbody");
 
     if (!calls.length) {
       tbody.innerHTML = `<tr><td colspan="8" class="empty-state">No call dispositions logged yet.</td></tr>`;
@@ -1498,14 +1680,22 @@ async function loadCallLogs() {
     `).join("");
   } catch (err) {
     console.error("Call logs load error", err);
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="8" class="empty-state">Unable to load call logs.</td></tr>`;
+    }
   }
 }
 
 async function loadFollowups() {
+  const token = nextRequestToken("followups");
+  const tbody = document.getElementById("followupsTbody");
+  if (tbody && !tbody.children.length) {
+    tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; padding: 2rem; color: var(--color-text-muted);"><span class="spinner-inline spinner-dark"></span> Loading follow-ups...</td></tr>`;
+  }
   try {
     const data = await apiRequest("/api/followups");
+    if (!isLatestRequest("followups", token)) return;
     const followups = data.followups || [];
-    const tbody = document.getElementById("followupsTbody");
 
     if (!followups.length) {
       tbody.innerHTML = `<tr><td colspan="8" class="empty-state">No scheduled follow-up callbacks.</td></tr>`;
@@ -1537,12 +1727,16 @@ async function loadFollowups() {
     `).join("");
   } catch (err) {
     console.error("Followups load error", err);
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="8" class="empty-state">Unable to load follow-ups.</td></tr>`;
+    }
   }
 }
 
 async function completeFollowupAction(id) {
   try {
     await apiRequest(`/api/followups/${id}/complete`, { method: "POST" });
+    invalidateDataCaches({ campaigns: false, analytics: true });
     showToast("Follow-up marked as completed.");
     loadViewData(state.activeView);
   } catch (err) {
@@ -1551,9 +1745,10 @@ async function completeFollowupAction(id) {
 }
 
 async function loadAnalyticsView() {
+  const token = nextRequestToken("analytics");
   try {
-    const campQuery = state.overviewCampaignId ? `?campaign_id=${state.overviewCampaignId}` : "";
-    const data = await apiRequest(`/api/analytics/leader-dashboard${campQuery}`);
+    const data = await fetchLeaderAnalyticsCached(state.overviewCampaignId, false);
+    if (!isLatestRequest("analytics", token)) return;
     renderAnalyticsAgentsChart(data.analytics.agent_performance || []);
     renderAnalyticsOutcomesChart(data.analytics.outcome_distribution || {});
   } catch (err) {
@@ -1565,7 +1760,22 @@ async function loadAnalyticsView() {
 // CALLING AGENT WORKSPACE METHODS (Preserved)
 // ============================================================================
 
+function openAgentCustomerDetailById(assignmentId) {
+  const q = state.agentQueueById[assignmentId];
+  if (q) openAgentCustomerDetail(q);
+}
+
+function initiateCallModalById(assignmentId) {
+  const q = state.agentQueueById[assignmentId];
+  if (q) initiateCallModal(q);
+}
+
 async function loadAgentDashboard() {
+  const token = nextRequestToken("agent-dashboard");
+  const tbody = document.getElementById("agentDashboardQueueTbody");
+  if (tbody && !tbody.children.length) {
+    tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; padding: 2rem; color: var(--color-text-muted);"><span class="spinner-inline spinner-dark"></span> Loading calling queue...</td></tr>`;
+  }
   try {
     const agentId = state.currentUser.id;
     const [analyticsData, nextCallData, queueData] = await Promise.all([
@@ -1573,6 +1783,7 @@ async function loadAgentDashboard() {
       apiRequest(`/api/agent/next-call?agent_id=${agentId}`),
       apiRequest(`/api/agent/queue?agent_id=${agentId}&status=pending`)
     ]);
+    if (!isLatestRequest("agent-dashboard", token)) return;
 
     const kpis = analyticsData.analytics.personal_kpis;
     document.getElementById("kpiAgentTotalAssigned").textContent = kpis.total_assigned;
@@ -1607,7 +1818,9 @@ async function loadAgentDashboard() {
     }
 
     const queue = queueData.queue || [];
-    const tbody = document.getElementById("agentDashboardQueueTbody");
+    queue.forEach(q => {
+      if (q.assignment_id) state.agentQueueById[q.assignment_id] = q;
+    });
 
     if (!queue.length) {
       tbody.innerHTML = `<tr><td colspan="7" class="empty-state">No pending calls remaining in your queue. Great job!</td></tr>`;
@@ -1629,8 +1842,8 @@ async function loadAgentDashboard() {
           ${q.next_followup ? `<div style="font-size:0.71rem; color:var(--color-warning); margin-top:0.2rem;">Follow-up: ${new Date(q.next_followup.scheduled_date).toLocaleDateString()}</div>` : ""}
         </td>
         <td style="white-space:nowrap;">
-          <button class="btn btn-sm btn-outline" onclick='openAgentCustomerDetail(${JSON.stringify(q).replace(/'/g, "&#39;")})'>Details</button>
-          <button class="btn btn-sm btn-primary" onclick='initiateCallModal(${JSON.stringify(q).replace(/'/g, "&#39;")})'>
+          <button class="btn btn-sm btn-outline" onclick="openAgentCustomerDetailById(${q.assignment_id})">Details</button>
+          <button class="btn btn-sm btn-primary" onclick="initiateCallModalById(${q.assignment_id})">
             Call
           </button>
         </td>
@@ -1638,6 +1851,9 @@ async function loadAgentDashboard() {
     `).join("");
   } catch (err) {
     console.error("Agent dashboard load error", err);
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="7" class="empty-state">Unable to load agent dashboard queue.</td></tr>`;
+    }
   }
 }
 
@@ -1694,13 +1910,23 @@ function openAgentCustomerDetail(q) {
 }
 
 async function loadAgentQueueFull() {
+  const token = nextRequestToken("agent-queue");
+  const tbody = document.getElementById("agentFullQueueTbody");
+  if (tbody && !tbody.children.length) {
+    tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; padding: 2rem; color: var(--color-text-muted);"><span class="spinner-inline spinner-dark"></span> Loading calling queue...</td></tr>`;
+  }
   try {
-    await syncCampaignDropdowns();
     const campQ = state.agentQueueCampaignId ? `&campaign_id=${state.agentQueueCampaignId}` : "";
     const statusQ = state.agentQueueStatusFilter || "all";
-    const data = await apiRequest(`/api/agent/queue?agent_id=${state.currentUser.id}&status=${statusQ}${campQ}`);
+    const [, data] = await Promise.all([
+      syncCampaignDropdowns(false),
+      apiRequest(`/api/agent/queue?agent_id=${state.currentUser.id}&status=${statusQ}${campQ}`)
+    ]);
+    if (!isLatestRequest("agent-queue", token)) return;
     const queue = data.queue || [];
-    const tbody = document.getElementById("agentFullQueueTbody");
+    queue.forEach(q => {
+      if (q.assignment_id) state.agentQueueById[q.assignment_id] = q;
+    });
 
     if (!queue.length) {
       tbody.innerHTML = `<tr><td colspan="8" class="empty-state">No customers match your current queue filters.</td></tr>`;
@@ -1726,9 +1952,9 @@ async function loadAgentQueueFull() {
           ${q.next_followup ? `<div style="font-size:0.71rem; color:var(--color-warning); margin-top:0.2rem;">CB: ${new Date(q.next_followup.scheduled_date).toLocaleDateString()}</div>` : ""}
         </td>
         <td style="white-space:nowrap;">
-          <button class="btn btn-sm btn-outline" onclick='openAgentCustomerDetail(${JSON.stringify(q).replace(/'/g, "&#39;")})'>Details</button>
+          <button class="btn btn-sm btn-outline" onclick="openAgentCustomerDetailById(${q.assignment_id})">Details</button>
           ${q.status === "pending" || q.status === "in_progress" ? `
-            <button class="btn btn-sm btn-primary" onclick='initiateCallModal(${JSON.stringify(q).replace(/'/g, "&#39;")})'>
+            <button class="btn btn-sm btn-primary" onclick="initiateCallModalById(${q.assignment_id})">
               Call Now
             </button>
           ` : `
@@ -1739,14 +1965,22 @@ async function loadAgentQueueFull() {
     `).join("");
   } catch (err) {
     console.error("Agent queue full load error", err);
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="8" class="empty-state">Unable to load calling queue.</td></tr>`;
+    }
   }
 }
 
 async function loadAgentCallHistory() {
+  const token = nextRequestToken("agent-history");
+  const tbody = document.getElementById("agentHistoryTbody");
+  if (tbody && !tbody.children.length) {
+    tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; padding: 2rem; color: var(--color-text-muted);"><span class="spinner-inline spinner-dark"></span> Loading call history...</td></tr>`;
+  }
   try {
     const data = await apiRequest(`/api/calls?agent_id=${state.currentUser.id}`);
+    if (!isLatestRequest("agent-history", token)) return;
     const calls = data.calls || [];
-    const tbody = document.getElementById("agentHistoryTbody");
 
     if (!calls.length) {
       tbody.innerHTML = `<tr><td colspan="8" class="empty-state">You have not completed any calls yet today.</td></tr>`;
@@ -1767,14 +2001,22 @@ async function loadAgentCallHistory() {
     `).join("");
   } catch (err) {
     console.error("Agent history load error", err);
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="8" class="empty-state">Unable to load call history.</td></tr>`;
+    }
   }
 }
 
 async function loadAgentFollowups() {
+  const token = nextRequestToken("agent-followups");
+  const tbody = document.getElementById("agentFollowupsTbody");
+  if (tbody && !tbody.children.length) {
+    tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; padding: 2rem; color: var(--color-text-muted);"><span class="spinner-inline spinner-dark"></span> Loading follow-ups...</td></tr>`;
+  }
   try {
     const data = await apiRequest(`/api/followups?agent_id=${state.currentUser.id}`);
+    if (!isLatestRequest("agent-followups", token)) return;
     const followups = data.followups || [];
-    const tbody = document.getElementById("agentFollowupsTbody");
 
     if (!followups.length) {
       tbody.innerHTML = `<tr><td colspan="8" class="empty-state">No scheduled follow-up callbacks for your queue.</td></tr>`;
@@ -1799,6 +2041,9 @@ async function loadAgentFollowups() {
     `).join("");
   } catch (err) {
     console.error("Agent followups load error", err);
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="8" class="empty-state">Unable to load follow-ups.</td></tr>`;
+    }
   }
 }
 
@@ -1900,6 +2145,7 @@ async function submitCallOutcome() {
       body: payload
     });
 
+    invalidateDataCaches();
     showToast(`Call logged: ${outcomeRadio.value}!`);
     closeModal("modalCallDisposition");
     state.callingCustomer = null;
@@ -1915,8 +2161,7 @@ async function submitCallOutcome() {
 
 async function openWorkloadDistributionModal() {
   try {
-    const data = await apiRequest("/api/campaigns");
-    const campaigns = data.campaigns || [];
+    const campaigns = await fetchCampaignsCached(false, false);
     const select = document.getElementById("distributeCampSelect");
 
     select.innerHTML = campaigns.map(c => `
@@ -1988,11 +2233,12 @@ async function commitWorkloadDistribution() {
       }
     });
 
+    invalidateDataCaches();
     showToast(data.message || `Successfully created ${data.data.total_assignments_created} assignments!`);
     closeModal("modalDistribute");
     state.activeCampaignId = parseInt(campId, 10);
-    setAgentManagementTab("assignments", true);
-    loadAgents();
+    setAgentManagementTab("assignments", false);
+    loadAssignments();
   } catch (err) {
     // Handled in apiRequest
   }
@@ -2125,8 +2371,9 @@ function setupEventListeners() {
         }
         showToast(res.message || "Campaign created!");
       }
+      invalidateDataCaches();
       closeModal("modalNewCampaign");
-      await syncCampaignDropdowns();
+      await syncCampaignDropdowns(true);
       loadViewData(state.activeView);
     } catch (err) {}
   });
@@ -2344,19 +2591,28 @@ function setupEventListeners() {
 
   // Refresh button
   document.getElementById("btnRefreshData").addEventListener("click", () => {
-    loadViewData(state.activeView);
+    invalidateDataCaches();
+    if (state.activeView === "leader-dashboard") {
+      loadLeaderDashboard(true);
+    } else {
+      loadViewData(state.activeView);
+    }
     showToast("Dashboard synchronized with database.");
   });
 
-  // Global table quick filter
+  // Global table quick filter (debounced)
+  let globalSearchTimeout = null;
   document.getElementById("globalSearchInput").addEventListener("input", (e) => {
     const term = e.target.value.toLowerCase().trim();
-    const activeSec = document.querySelector(".view-section.active");
-    if (!activeSec) return;
-    activeSec.querySelectorAll("tbody tr").forEach(r => {
-      const text = r.textContent.toLowerCase();
-      r.style.display = text.includes(term) ? "" : "none";
-    });
+    clearTimeout(globalSearchTimeout);
+    globalSearchTimeout = setTimeout(() => {
+      const activeSec = document.querySelector(".view-section.active");
+      if (!activeSec) return;
+      activeSec.querySelectorAll("tbody tr").forEach(r => {
+        const text = r.textContent.toLowerCase();
+        r.style.display = text.includes(term) ? "" : "none";
+      });
+    }, 120);
   });
 }
 
@@ -2386,13 +2642,36 @@ function formatChartCampaignLabel(name, id, hasDuplicateName) {
   return lines.length > 1 ? lines : fullName;
 }
 
+function renderOrUpdateChart(key, canvasId, signature, buildConfig) {
+  const ctx = document.getElementById(canvasId);
+  if (!ctx) return;
+
+  const existing = state.charts[key];
+  if (existing && state.chartSignatures[key] === signature) {
+    existing.resize();
+    return;
+  }
+
+  const config = buildConfig();
+  state.chartSignatures[key] = signature;
+
+  if (existing && existing.canvas === ctx) {
+    existing.data = config.data;
+    existing.options = config.options;
+    existing.update("none");
+    existing.resize();
+    return;
+  }
+
+  if (existing) {
+    existing.destroy();
+  }
+  state.charts[key] = new Chart(ctx, config);
+}
+
 function renderCampaignPerformanceChart(campaigns) {
   const ctx = document.getElementById("chartCampaignPerformance");
   if (!ctx) return;
-
-  if (state.charts.campaignPerf) {
-    state.charts.campaignPerf.destroy();
-  }
 
   const validCampaigns = Array.isArray(campaigns) ? campaigns.filter(Boolean) : [];
   const withActivity = validCampaigns.filter(
@@ -2430,8 +2709,14 @@ function renderCampaignPerformanceChart(campaigns) {
     : [0];
 
   const maxValue = Math.max(0, ...callsData, ...subsData);
+  const sig = JSON.stringify({
+    labels,
+    callsData,
+    subsData,
+    rates: slice.map(c => Number(c.conversion_rate ?? 0))
+  });
 
-  state.charts.campaignPerf = new Chart(ctx, {
+  renderOrUpdateChart("campaignPerf", "chartCampaignPerformance", sig, () => ({
     type: "bar",
     data: {
       labels: labels,
@@ -2510,23 +2795,18 @@ function renderCampaignPerformanceChart(campaigns) {
         }
       }
     }
-  });
+  }));
 }
 
 function renderPriorityDistributionChart(distribution) {
-  const ctx = document.getElementById("chartPriorityDistribution");
-  if (!ctx) return;
-
-  if (state.charts.priorityDist) {
-    state.charts.priorityDist.destroy();
-  }
-
-  state.charts.priorityDist = new Chart(ctx, {
+  const values = [distribution.High || 0, distribution.Medium || 0, distribution.Low || 0];
+  const sig = JSON.stringify(values);
+  renderOrUpdateChart("priorityDist", "chartPriorityDistribution", sig, () => ({
     type: "doughnut",
     data: {
       labels: ["High Priority", "Medium Priority", "Low Priority"],
       datasets: [{
-        data: [distribution.High || 0, distribution.Medium || 0, distribution.Low || 0],
+        data: values,
         backgroundColor: ["#ef4444", "#f59e0b", "#64748b"],
         borderWidth: 2,
         borderColor: "#ffffff"
@@ -2535,27 +2815,22 @@ function renderPriorityDistributionChart(distribution) {
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      resizeDelay: 100,
       plugins: {
         legend: { position: "bottom", labels: { boxWidth: 12, font: { size: 11, family: "Inter" } } }
       },
       cutout: "66%"
     }
-  });
+  }));
 }
 
 function renderAgentPerformanceChart(agentPerformance) {
-  const ctx = document.getElementById("chartAgentPerformance");
-  if (!ctx) return;
-
-  if (state.charts.agentPerf) {
-    state.charts.agentPerf.destroy();
-  }
-
   const labels = agentPerformance.map(a => a.agent_name.split(" ")[0]);
   const callsCompleted = agentPerformance.map(a => a.calls_completed);
   const subscriptions = agentPerformance.map(a => a.successful_subscriptions);
+  const sig = JSON.stringify({ labels, callsCompleted, subscriptions });
 
-  state.charts.agentPerf = new Chart(ctx, {
+  renderOrUpdateChart("agentPerf", "chartAgentPerformance", sig, () => ({
     type: "bar",
     data: {
       labels: labels,
@@ -2577,6 +2852,7 @@ function renderAgentPerformanceChart(agentPerformance) {
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      resizeDelay: 100,
       plugins: {
         legend: { position: "top", labels: { boxWidth: 12, font: { size: 11, family: "Inter" } } }
       },
@@ -2585,24 +2861,21 @@ function renderAgentPerformanceChart(agentPerformance) {
         x: { grid: { display: false }, ticks: { font: { size: 11, family: "Inter" } } }
       }
     }
-  });
+  }));
 }
 
 function renderAnalyticsAgentsChart(agentPerformance) {
-  const ctx = document.getElementById("chartAnalyticsAgents");
-  if (!ctx) return;
+  const labels = agentPerformance.map(a => a.agent_name);
+  const rates = agentPerformance.map(a => a.conversion_rate);
+  const sig = JSON.stringify({ labels, rates });
 
-  if (state.charts.analyticsAgents) {
-    state.charts.analyticsAgents.destroy();
-  }
-
-  state.charts.analyticsAgents = new Chart(ctx, {
+  renderOrUpdateChart("analyticsAgents", "chartAnalyticsAgents", sig, () => ({
     type: "bar",
     data: {
-      labels: agentPerformance.map(a => a.agent_name),
+      labels: labels,
       datasets: [{
         label: "Conversion Rate (%)",
-        data: agentPerformance.map(a => a.conversion_rate),
+        data: rates,
         backgroundColor: "#0d9488",
         borderRadius: 6
       }]
@@ -2610,28 +2883,26 @@ function renderAnalyticsAgentsChart(agentPerformance) {
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      resizeDelay: 100,
       scales: {
         y: { beginAtZero: true, max: 100, ticks: { callback: v => v + "%" }, grid: { color: "#f1f5f9" } },
         x: { grid: { display: false } }
       }
     }
-  });
+  }));
 }
 
 function renderAnalyticsOutcomesChart(distribution) {
-  const ctx = document.getElementById("chartAnalyticsOutcomes");
-  if (!ctx) return;
+  const labels = Object.keys(distribution);
+  const values = Object.values(distribution);
+  const sig = JSON.stringify({ labels, values });
 
-  if (state.charts.analyticsOutcomes) {
-    state.charts.analyticsOutcomes.destroy();
-  }
-
-  state.charts.analyticsOutcomes = new Chart(ctx, {
+  renderOrUpdateChart("analyticsOutcomes", "chartAnalyticsOutcomes", sig, () => ({
     type: "pie",
     data: {
-      labels: Object.keys(distribution),
+      labels: labels,
       datasets: [{
-        data: Object.values(distribution),
+        data: values,
         backgroundColor: ["#10b981", "#3b82f6", "#f59e0b", "#94a3b8", "#ef4444"],
         borderColor: "#ffffff",
         borderWidth: 2
@@ -2640,9 +2911,16 @@ function renderAnalyticsOutcomesChart(distribution) {
     options: {
       responsive: true,
       maintainAspectRatio: false,
-      plugins: { legend: { position: "bottom" } }
+      resizeDelay: 100,
+      layout: { padding: 8 },
+      plugins: {
+        legend: {
+          position: "bottom",
+          labels: { boxWidth: 12, font: { size: 11, family: "Inter" } }
+        }
+      }
     }
-  });
+  }));
 }
 
 // ============================================================================

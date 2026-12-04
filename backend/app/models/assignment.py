@@ -1,6 +1,6 @@
 """Assignment ORM model (workload distribution linking Customer to Agent)."""
 
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import Column, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
 from sqlalchemy.orm import relationship
 
 from ..database import Base
@@ -21,6 +21,8 @@ class Assignment(Base):
 
     __table_args__ = (
         UniqueConstraint("campaign_id", "customer_id", name="uq_campaign_customer"),
+        Index("ix_assignments_agent_status", "agent_id", "status"),
+        Index("ix_assignments_campaign_status", "campaign_id", "status"),
     )
 
     # Relationships

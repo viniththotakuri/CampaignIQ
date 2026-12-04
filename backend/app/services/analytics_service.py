@@ -5,104 +5,209 @@ Operational Analytics & KPI Service for CampaignIQ
 from datetime import timedelta
 from typing import Any, Dict, Optional
 
-from sqlalchemy import desc, func, select
+from sqlalchemy import case, desc, func, select
 from sqlalchemy.orm import Session
 
 from ..models import Assignment, CallLog, Campaign, Customer, FollowUp, Prediction, User, utc_now
-from .campaign_service import compute_campaign_performance
+from .campaign_service import compute_campaigns_performance_batch
 
 
 def get_team_leader_analytics(db: Session, campaign_id: Optional[int] = None) -> Dict[str, Any]:
-    """Computes real-time operational KPIs for the Team Leader Dashboard."""
+    """Computes real-time operational KPIs for the Team Leader Dashboard using grouped SQL queries."""
     now = utc_now()
+    seven_days_ago = now - timedelta(days=7)
 
-    assign_query = db.query(Assignment)
-    call_query = db.query(CallLog)
-    pred_query = db.query(Prediction)
-    fu_query = db.query(FollowUp)
-
-    if campaign_id:
-        assign_query = assign_query.filter(Assignment.campaign_id == campaign_id)
-        call_query = call_query.filter(CallLog.campaign_id == campaign_id)
-        pred_query = pred_query.filter(Prediction.campaign_id == campaign_id)
-        fu_query = fu_query.filter(FollowUp.campaign_id == campaign_id)
-
-    total_pool = db.query(Customer).count()
-    customers_scored = pred_query.count()
-    campaign_obj = db.query(Campaign).filter_by(id=campaign_id).first() if campaign_id else None
+    # 1. Fetch campaigns once and compute campaign_performance in a single batch
+    campaigns_all = db.query(Campaign).order_by(desc(Campaign.updated_at), desc(Campaign.id)).all()
+    total_campaigns = len(campaigns_all)
+    active_campaigns = sum(1 for c in campaigns_all if c.status == "active")
+    campaign_obj = next((c for c in campaigns_all if c.id == campaign_id), None) if campaign_id else None
     target_calls = campaign_obj.target_calls if campaign_obj else 0
 
-    active_campaigns = db.query(Campaign).filter(Campaign.status == "active").count()
-    total_campaigns = db.query(Campaign).count()
+    if campaign_id:
+        target_campaigns = [campaign_obj] if campaign_obj else []
+    else:
+        target_campaigns = campaigns_all
 
-    if campaign_id and campaign_obj:
-        camp_perf_single = compute_campaign_performance(campaign_obj, db)
+    campaign_performance = compute_campaigns_performance_batch(target_campaigns, db)
+    if not campaign_id:
+        campaign_performance.sort(
+            key=lambda c: (
+                1 if c["completed_calls"] > 0 else 0,
+                c["completed_calls"],
+                c["successful_subscriptions"],
+                c["assigned_customers"],
+                1 if c["status"] == "active" else 0,
+                c["updated_at"] or "",
+                c["id"],
+            ),
+            reverse=True,
+        )
+        campaign_performance = campaign_performance[:10]
+
+    # 2. Customer pool & 7-day additions in 1 query
+    recent_cond = (
+        (Customer.campaign_id == campaign_id) & (Customer.created_at >= seven_days_ago)
+        if campaign_id
+        else (Customer.created_at >= seven_days_ago)
+    )
+    total_pool, recent_customers_count = db.query(
+        func.count(Customer.id),
+        func.coalesce(func.sum(case((recent_cond, 1), else_=0)), 0),
+    ).one()
+    total_pool = int(total_pool or 0)
+    recent_customers_count = int(recent_customers_count or 0)
+
+    # 3. Prediction KPIs & priority distribution in 1 query (+1 for uncalled high-priority count)
+    pred_base = db.query(
+        func.count(Prediction.id),
+        func.count(func.distinct(Prediction.customer_id)),
+        func.coalesce(func.sum(case((Prediction.priority == "High", 1), else_=0)), 0),
+        func.coalesce(func.sum(case((Prediction.priority == "Medium", 1), else_=0)), 0),
+        func.coalesce(func.sum(case((Prediction.priority == "Low", 1), else_=0)), 0),
+    )
+    if campaign_id:
+        pred_base = pred_base.filter(Prediction.campaign_id == campaign_id)
+    customers_scored, prioritized_distinct, high_p, med_p, low_p = pred_base.one()
+    customers_scored = int(customers_scored or 0)
+    prioritized_distinct = int(prioritized_distinct or 0)
+    priority_distribution = {
+        "High": int(high_p or 0),
+        "Medium": int(med_p or 0),
+        "Low": int(low_p or 0),
+    }
+    high_priority_leads = priority_distribution["High"]
+
+    if high_priority_leads > 0:
+        called_cust_ids = (
+            select(CallLog.customer_id).filter(CallLog.campaign_id == campaign_id)
+            if campaign_id
+            else select(CallLog.customer_id)
+        )
+        hp_rem_q = db.query(func.count(Prediction.id)).filter(
+            Prediction.priority == "High",
+            ~Prediction.customer_id.in_(called_cust_ids),
+        )
+        if campaign_id:
+            hp_rem_q = hp_rem_q.filter(Prediction.campaign_id == campaign_id)
+        high_priority_remaining = int(hp_rem_q.scalar() or 0)
+    else:
+        high_priority_remaining = 0
+
+    # 4. Assignment KPIs in 1 query
+    assign_kpi_q = db.query(
+        func.count(Assignment.id),
+        func.count(func.distinct(Assignment.customer_id)),
+        func.coalesce(func.sum(case((Assignment.status == "pending", 1), else_=0)), 0),
+        func.coalesce(func.sum(case((Assignment.status == "in_progress", 1), else_=0)), 0),
+    )
+    if campaign_id:
+        assign_kpi_q = assign_kpi_q.filter(Assignment.campaign_id == campaign_id)
+    total_assigned, assign_distinct_q, pending_calls, in_progress_calls = assign_kpi_q.one()
+    total_assigned = int(total_assigned or 0)
+    pending_calls = int(pending_calls or 0)
+    in_progress_calls = int(in_progress_calls or 0)
+
+    if campaign_id and campaign_obj and campaign_performance:
+        camp_perf_single = campaign_performance[0]
         total_customers = camp_perf_single["total_customers"]
         assigned_distinct = camp_perf_single["assigned_customers"]
         unassigned_customers = max(0, total_customers - assigned_distinct)
     else:
         total_customers = total_pool
-        assigned_distinct = db.query(func.count(func.distinct(Assignment.customer_id))).scalar() or 0
+        assigned_distinct = int(assign_distinct_q or 0)
         unassigned_customers = max(0, total_pool - assigned_distinct)
 
-    total_assigned = assign_query.count()
-    calls_completed = call_query.count()
-    pending_calls = assign_query.filter(Assignment.status == "pending").count()
-    in_progress_calls = assign_query.filter(Assignment.status == "in_progress").count()
+    # 5. CallLog KPIs & outcome distribution in 1 grouped query
+    call_base_q = db.query(CallLog.call_outcome, func.count(CallLog.id))
+    if campaign_id:
+        call_base_q = call_base_q.filter(CallLog.campaign_id == campaign_id)
+    outcome_rows = call_base_q.group_by(CallLog.call_outcome).all()
 
-    successful_subscriptions = call_query.filter(CallLog.call_outcome == "Subscribed").count()
+    valid_outcomes = ["Interested", "Not Interested", "Unreachable", "Follow-up Required", "Subscribed"]
+    outcome_counts = {outcome: 0 for outcome in valid_outcomes}
+    calls_completed = 0
+    for outcome_name, cnt in outcome_rows:
+        cnt_int = int(cnt or 0)
+        calls_completed += cnt_int
+        if outcome_name in outcome_counts:
+            outcome_counts[outcome_name] = cnt_int
+
+    successful_subscriptions = outcome_counts["Subscribed"]
     conversion_rate = round((successful_subscriptions / calls_completed) * 100, 2) if calls_completed > 0 else 0.0
     target_progress = round((calls_completed / target_calls) * 100, 1) if target_calls > 0 else 0.0
 
-    pending_followups = fu_query.filter(FollowUp.status == "pending").count()
-    overdue_followups = fu_query.filter(
-        FollowUp.status == "pending",
-        FollowUp.scheduled_date < now,
-    ).count()
-
+    # 6. Follow-up counts in 1 query (+1 joined query only if overdue > 0)
+    fu_base_q = db.query(
+        func.coalesce(func.sum(case((FollowUp.status == "pending", 1), else_=0)), 0),
+        func.coalesce(
+            func.sum(case(((FollowUp.status == "pending") & (FollowUp.scheduled_date < now), 1), else_=0)),
+            0,
+        ),
+    )
     if campaign_id:
-        called_cust_ids = select(CallLog.customer_id).filter(CallLog.campaign_id == campaign_id)
+        fu_base_q = fu_base_q.filter(FollowUp.campaign_id == campaign_id)
+    pending_followups, overdue_followups = fu_base_q.one()
+    pending_followups = int(pending_followups or 0)
+    overdue_followups = int(overdue_followups or 0)
+
+    # 7. Agent performance via 1 User query + 1 grouped Assignment query + 1 grouped CallLog query
+    agents = db.query(User).filter_by(role="agent").order_by(User.id.asc()).all()
+
+    assign_by_agent = {}
+    if campaign_id:
+        camp_cond = Assignment.campaign_id == campaign_id
+        assign_agent_rows = (
+            db.query(
+                Assignment.agent_id,
+                func.coalesce(func.sum(case((Assignment.status.in_(["pending", "in_progress"]), 1), else_=0)), 0),
+                func.coalesce(func.sum(case((camp_cond, 1), else_=0)), 0),
+                func.coalesce(func.sum(case((camp_cond & (Assignment.status == "pending"), 1), else_=0)), 0),
+                func.coalesce(func.sum(case((camp_cond & (Assignment.status == "in_progress"), 1), else_=0)), 0),
+            )
+            .group_by(Assignment.agent_id)
+            .all()
+        )
     else:
-        called_cust_ids = select(CallLog.customer_id)
+        assign_agent_rows = (
+            db.query(
+                Assignment.agent_id,
+                func.coalesce(func.sum(case((Assignment.status.in_(["pending", "in_progress"]), 1), else_=0)), 0),
+                func.count(Assignment.id),
+                func.coalesce(func.sum(case((Assignment.status == "pending", 1), else_=0)), 0),
+                func.coalesce(func.sum(case((Assignment.status == "in_progress", 1), else_=0)), 0),
+            )
+            .group_by(Assignment.agent_id)
+            .all()
+        )
 
-    high_priority_leads = pred_query.filter(Prediction.priority == "High").count()
-    high_priority_remaining = pred_query.filter(
-        Prediction.priority == "High",
-        ~Prediction.customer_id.in_(called_cust_ids),
-    ).count()
+    for aid, g_active, c_total, c_pend, c_prog in assign_agent_rows:
+        assign_by_agent[int(aid)] = (
+            int(g_active or 0),
+            int(c_total or 0),
+            int(c_pend or 0),
+            int(c_prog or 0),
+        )
 
-    priority_distribution = {
-        "High": pred_query.filter(Prediction.priority == "High").count(),
-        "Medium": pred_query.filter(Prediction.priority == "Medium").count(),
-        "Low": pred_query.filter(Prediction.priority == "Low").count(),
+    call_agent_q = db.query(
+        CallLog.agent_id,
+        func.count(CallLog.id),
+        func.coalesce(func.sum(case((CallLog.call_outcome == "Subscribed", 1), else_=0)), 0),
+    )
+    if campaign_id:
+        call_agent_q = call_agent_q.filter(CallLog.campaign_id == campaign_id)
+    calls_by_agent = {
+        int(aid): (int(cnt or 0), int(subs or 0))
+        for aid, cnt, subs in call_agent_q.group_by(CallLog.agent_id).all()
     }
 
-    outcome_counts = {}
-    valid_outcomes = ["Interested", "Not Interested", "Unreachable", "Follow-up Required", "Subscribed"]
-    for outcome in valid_outcomes:
-        outcome_counts[outcome] = call_query.filter(CallLog.call_outcome == outcome).count()
-
-    agents = db.query(User).filter_by(role="agent").order_by(User.id.asc()).all()
     agent_performance = []
     for agent in agents:
-        agent_assign_q = db.query(Assignment).filter_by(agent_id=agent.id)
-        agent_call_q = db.query(CallLog).filter_by(agent_id=agent.id)
-        if campaign_id:
-            agent_assign_q = agent_assign_q.filter(Assignment.campaign_id == campaign_id)
-            agent_call_q = agent_call_q.filter(CallLog.campaign_id == campaign_id)
-
-        agent_assigned = agent_assign_q.count()
-        agent_calls = agent_call_q.count()
-        agent_pending = agent_assign_q.filter(Assignment.status == "pending").count()
-        agent_in_prog = agent_assign_q.filter(Assignment.status == "in_progress").count()
-        agent_subs = agent_call_q.filter(CallLog.call_outcome == "Subscribed").count()
-        agent_conv = round((agent_subs / agent_calls) * 100, 2) if agent_calls > 0 else 0.0
-
-        global_active_load = (
-            db.query(Assignment)
-            .filter(Assignment.agent_id == agent.id, Assignment.status.in_(["pending", "in_progress"]))
-            .count()
+        global_active_load, agent_assigned, agent_pending, agent_in_prog = assign_by_agent.get(
+            agent.id, (0, 0, 0, 0)
         )
+        agent_calls, agent_subs = calls_by_agent.get(agent.id, (0, 0))
+        agent_conv = round((agent_subs / agent_calls) * 100, 2) if agent_calls > 0 else 0.0
         max_cap = agent.max_capacity if (agent.max_capacity and agent.max_capacity > 0) else 50
 
         agent_performance.append({
@@ -121,22 +226,26 @@ def get_team_leader_analytics(db: Session, campaign_id: Optional[int] = None) ->
             "conversion_rate": agent_conv,
         })
 
+    # 8. Needs attention alerts
     needs_attention = []
-    overdue_records = fu_query.filter(
-        FollowUp.status == "pending",
-        FollowUp.scheduled_date < now,
-    ).limit(5).all()
-    for rec in overdue_records:
-        cust = db.query(Customer).filter_by(id=rec.customer_id).first()
-        agent = db.query(User).filter_by(id=rec.agent_id).first()
-        needs_attention.append({
-            "type": "overdue_followup",
-            "severity": "high",
-            "message": f"Overdue callback with {cust.name if cust else 'Customer'} assigned to {agent.full_name if agent else 'Agent'}.",
-            "due_date": rec.scheduled_date.isoformat(),
-            "customer_id": rec.customer_id,
-            "agent_id": rec.agent_id,
-        })
+    if overdue_followups > 0:
+        overdue_q = (
+            db.query(FollowUp, Customer.name, User.full_name)
+            .outerjoin(Customer, FollowUp.customer_id == Customer.id)
+            .outerjoin(User, FollowUp.agent_id == User.id)
+            .filter(FollowUp.status == "pending", FollowUp.scheduled_date < now)
+        )
+        if campaign_id:
+            overdue_q = overdue_q.filter(FollowUp.campaign_id == campaign_id)
+        for rec, cust_name, agent_name in overdue_q.limit(5).all():
+            needs_attention.append({
+                "type": "overdue_followup",
+                "severity": "high",
+                "message": f"Overdue callback with {cust_name or 'Customer'} assigned to {agent_name or 'Agent'}.",
+                "due_date": rec.scheduled_date.isoformat(),
+                "customer_id": rec.customer_id,
+                "agent_id": rec.agent_id,
+            })
 
     if total_assigned < total_customers and high_priority_remaining > 0:
         needs_attention.append({
@@ -155,36 +264,17 @@ def get_team_leader_analytics(db: Session, campaign_id: Optional[int] = None) ->
                 "agent_id": a["agent_id"],
             })
 
-    if campaign_id and campaign_obj:
-        campaigns_list = [campaign_obj]
-    else:
-        campaigns_list = db.query(Campaign).order_by(desc(Campaign.updated_at), desc(Campaign.id)).all()
-
-    campaign_performance = [compute_campaign_performance(c, db) for c in campaigns_list]
-    if not campaign_id:
-        campaign_performance.sort(
-            key=lambda c: (
-                1 if c["completed_calls"] > 0 else 0,
-                c["completed_calls"],
-                c["successful_subscriptions"],
-                c["assigned_customers"],
-                1 if c["status"] == "active" else 0,
-                c["updated_at"] or "",
-                c["id"],
-            ),
-            reverse=True,
-        )
-        campaign_performance = campaign_performance[:10]
-
-    recent_call_rows = (
-        call_query.join(Customer, CallLog.customer_id == Customer.id)
+    # 9. Recent calls (1 joined query)
+    recent_q = (
+        db.query(CallLog, Customer, User, Campaign.name)
+        .join(Customer, CallLog.customer_id == Customer.id)
         .join(User, CallLog.agent_id == User.id)
         .outerjoin(Campaign, CallLog.campaign_id == Campaign.id)
-        .with_entities(CallLog, Customer, User, Campaign.name)
-        .order_by(desc(CallLog.called_at), desc(CallLog.id))
-        .limit(5)
-        .all()
     )
+    if campaign_id:
+        recent_q = recent_q.filter(CallLog.campaign_id == campaign_id)
+    recent_call_rows = recent_q.order_by(desc(CallLog.called_at), desc(CallLog.id)).limit(5).all()
+
     recent_calls = []
     for log, cust, agent, camp_name in recent_call_rows:
         recent_calls.append({
@@ -201,13 +291,6 @@ def get_team_leader_analytics(db: Session, campaign_id: Optional[int] = None) ->
             "remarks": log.remarks,
             "called_at": log.called_at.isoformat() if log.called_at else None,
         })
-
-    if campaign_id:
-        prioritized_distinct = db.query(func.count(func.distinct(Prediction.customer_id))).filter(Prediction.campaign_id == campaign_id).scalar() or 0
-        recent_customers_count = db.query(Customer).filter(Customer.campaign_id == campaign_id, Customer.created_at >= (now - timedelta(days=7))).count()
-    else:
-        prioritized_distinct = db.query(func.count(func.distinct(Prediction.customer_id))).scalar() or 0
-        recent_customers_count = db.query(Customer).filter(Customer.created_at >= (now - timedelta(days=7))).count()
 
     customer_summary = {
         "total_customers": total_customers,
@@ -255,20 +338,26 @@ def get_team_leader_analytics(db: Session, campaign_id: Optional[int] = None) ->
 
 
 def get_agent_personal_analytics(agent_id: int, db: Session) -> Dict[str, Any]:
-    """Computes personal metrics and calling history for a Calling Agent."""
-    total_assigned = db.query(Assignment).filter_by(agent_id=agent_id).count()
-    pending_queue = db.query(Assignment).filter_by(agent_id=agent_id, status="pending").count()
-    in_progress = db.query(Assignment).filter_by(agent_id=agent_id, status="in_progress").count()
-    calls_completed = db.query(CallLog).filter_by(agent_id=agent_id).count()
+    """Computes personal metrics and calling history for a Calling Agent using consolidated queries."""
+    total_assigned, pending_queue, in_progress = db.query(
+        func.count(Assignment.id),
+        func.coalesce(func.sum(case((Assignment.status == "pending", 1), else_=0)), 0),
+        func.coalesce(func.sum(case((Assignment.status == "in_progress", 1), else_=0)), 0),
+    ).filter(Assignment.agent_id == agent_id).one()
 
-    successful_subscriptions = (
-        db.query(CallLog)
-        .filter_by(agent_id=agent_id, call_outcome="Subscribed")
-        .count()
-    )
+    calls_completed, successful_subscriptions = db.query(
+        func.count(CallLog.id),
+        func.coalesce(func.sum(case((CallLog.call_outcome == "Subscribed", 1), else_=0)), 0),
+    ).filter(CallLog.agent_id == agent_id).one()
+
+    total_assigned = int(total_assigned or 0)
+    pending_queue = int(pending_queue or 0)
+    in_progress = int(in_progress or 0)
+    calls_completed = int(calls_completed or 0)
+    successful_subscriptions = int(successful_subscriptions or 0)
 
     conversion_rate = round((successful_subscriptions / calls_completed) * 100, 2) if calls_completed > 0 else 0.0
-    followups_due = db.query(FollowUp).filter_by(agent_id=agent_id, status="pending").count()
+    followups_due = db.query(func.count(FollowUp.id)).filter_by(agent_id=agent_id, status="pending").scalar() or 0
 
     recent_logs = (
         db.query(CallLog, Customer, Campaign.name)
@@ -303,7 +392,7 @@ def get_agent_personal_analytics(agent_id: int, db: Session) -> Dict[str, Any]:
             "calls_completed": calls_completed,
             "successful_subscriptions": successful_subscriptions,
             "conversion_rate": conversion_rate,
-            "followups_due": followups_due,
+            "followups_due": int(followups_due),
         },
         "recent_call_history": history,
     }

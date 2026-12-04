@@ -1,6 +1,6 @@
 """CallLog ORM model (operational call outcomes, durations, notes)."""
 
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Column, DateTime, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import relationship
 
 from ..database import Base
@@ -19,6 +19,11 @@ class CallLog(Base):
     duration_seconds = Column(Integer, default=0, nullable=False)
     remarks = Column(Text, nullable=True)
     called_at = Column(DateTime, default=utc_now, nullable=False)
+
+    __table_args__ = (
+        Index("ix_call_logs_campaign_outcome", "campaign_id", "call_outcome"),
+        Index("ix_call_logs_agent_outcome", "agent_id", "call_outcome"),
+    )
 
     # Relationships
     assignment = relationship("Assignment", back_populates="call_logs")

@@ -1,6 +1,6 @@
 """FollowUp ORM model (scheduled follow-ups and resolution status)."""
 
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Column, DateTime, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import relationship
 
 from ..database import Base
@@ -20,6 +20,11 @@ class FollowUp(Base):
     status = Column(String(20), nullable=False, default="pending")  # 'pending', 'completed', 'overdue', 'cancelled'
     created_at = Column(DateTime, default=utc_now, nullable=False)
     resolved_at = Column(DateTime, nullable=True)
+
+    __table_args__ = (
+        Index("ix_followups_status_sched", "status", "scheduled_date"),
+        Index("ix_followups_agent_status", "agent_id", "status"),
+    )
 
     # Relationships
     customer = relationship("Customer", back_populates="followups")

@@ -5,7 +5,7 @@ Workload Distribution & Calling Queue Service for CampaignIQ
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import desc, select
+from sqlalchemy import case, desc, func, select
 from sqlalchemy.orm import Session
 
 from ..ml.ml_engine import batch_score_customers
@@ -85,7 +85,7 @@ def _get_agent_workloads(
     agent_ids: Optional[List[int]] = None,
     include_inactive: bool = False,
 ) -> List[Dict[str, Any]]:
-    """Retrieves calling agents with their live active workload and capacity limits."""
+    """Retrieves calling agents with their live active workload and capacity limits in 2 queries."""
     query = db.query(User).filter_by(role="agent")
     if not include_inactive:
         query = query.filter(User.is_active == True)  # noqa: E712
@@ -93,11 +93,28 @@ def _get_agent_workloads(
         query = query.filter(User.id.in_(agent_ids))
 
     agents = query.order_by(User.id.asc()).all()
+    if not agents:
+        return []
+
+    target_agent_ids = [a.id for a in agents]
+    assign_counts = {
+        int(aid): (int(pend or 0), int(in_prog or 0), int(comp or 0))
+        for aid, pend, in_prog, comp in (
+            db.query(
+                Assignment.agent_id,
+                func.coalesce(func.sum(case((Assignment.status == "pending", 1), else_=0)), 0),
+                func.coalesce(func.sum(case((Assignment.status == "in_progress", 1), else_=0)), 0),
+                func.coalesce(func.sum(case((Assignment.status == "completed", 1), else_=0)), 0),
+            )
+            .filter(Assignment.agent_id.in_(target_agent_ids))
+            .group_by(Assignment.agent_id)
+            .all()
+        )
+    }
+
     workloads = []
     for agent in agents:
-        pending_cnt = db.query(Assignment).filter_by(agent_id=agent.id, status="pending").count()
-        in_prog_cnt = db.query(Assignment).filter_by(agent_id=agent.id, status="in_progress").count()
-        completed_cnt = db.query(Assignment).filter_by(agent_id=agent.id, status="completed").count()
+        pending_cnt, in_prog_cnt, completed_cnt = assign_counts.get(agent.id, (0, 0, 0))
         active_load = pending_cnt + in_prog_cnt
         cap = agent.max_capacity if (agent.max_capacity and agent.max_capacity > 0) else 50
         workloads.append({

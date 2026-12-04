@@ -6,7 +6,7 @@ import math
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import desc
+from sqlalchemy import case, desc, func, select, union
 from sqlalchemy.orm import Session
 
 from ..ml.ml_engine import batch_score_customers, predict_single
@@ -165,57 +165,126 @@ def transition_campaign_status(
     return campaign
 
 
+def compute_campaigns_performance_batch(campaigns: List[Campaign], db: Session) -> List[Dict[str, Any]]:
+    """
+    Computes real database performance metrics for a batch of campaigns using
+    4 grouped/union SQL queries instead of N*12 sequential per-campaign queries.
+    """
+    if not campaigns:
+        return []
+
+    campaign_ids = [c.id for c in campaigns]
+
+    cust_union = union(
+        select(Customer.campaign_id.label("cid"), Customer.id.label("cust_id")).where(
+            Customer.campaign_id.in_(campaign_ids)
+        ),
+        select(Prediction.campaign_id.label("cid"), Prediction.customer_id.label("cust_id")).where(
+            Prediction.campaign_id.in_(campaign_ids)
+        ),
+        select(Assignment.campaign_id.label("cid"), Assignment.customer_id.label("cust_id")).where(
+            Assignment.campaign_id.in_(campaign_ids)
+        ),
+        select(CallLog.campaign_id.label("cid"), CallLog.customer_id.label("cust_id")).where(
+            CallLog.campaign_id.in_(campaign_ids)
+        ),
+    ).subquery("camp_cust_union")
+
+    total_customers_map = {
+        int(cid): int(cnt)
+        for cid, cnt in db.query(cust_union.c.cid, func.count(cust_union.c.cust_id))
+        .group_by(cust_union.c.cid)
+        .all()
+        if cid is not None
+    }
+
+    pred_map = {
+        int(cid): (int(total_p or 0), int(high_p or 0), int(med_p or 0), int(low_p or 0))
+        for cid, total_p, high_p, med_p, low_p in (
+            db.query(
+                Prediction.campaign_id,
+                func.count(Prediction.id),
+                func.coalesce(func.sum(case((Prediction.priority == "High", 1), else_=0)), 0),
+                func.coalesce(func.sum(case((Prediction.priority == "Medium", 1), else_=0)), 0),
+                func.coalesce(func.sum(case((Prediction.priority == "Low", 1), else_=0)), 0),
+            )
+            .filter(Prediction.campaign_id.in_(campaign_ids))
+            .group_by(Prediction.campaign_id)
+            .all()
+        )
+        if cid is not None
+    }
+
+    assign_map = {
+        int(cid): (int(total_a or 0), int(pending_a or 0))
+        for cid, total_a, pending_a in (
+            db.query(
+                Assignment.campaign_id,
+                func.count(Assignment.id),
+                func.coalesce(
+                    func.sum(case((Assignment.status.in_(["pending", "in_progress"]), 1), else_=0)),
+                    0,
+                ),
+            )
+            .filter(Assignment.campaign_id.in_(campaign_ids))
+            .group_by(Assignment.campaign_id)
+            .all()
+        )
+        if cid is not None
+    }
+
+    call_map = {
+        int(cid): (int(total_c or 0), int(sub_c or 0))
+        for cid, total_c, sub_c in (
+            db.query(
+                CallLog.campaign_id,
+                func.count(CallLog.id),
+                func.coalesce(func.sum(case((CallLog.call_outcome == "Subscribed", 1), else_=0)), 0),
+            )
+            .filter(CallLog.campaign_id.in_(campaign_ids))
+            .group_by(CallLog.campaign_id)
+            .all()
+        )
+        if cid is not None
+    }
+
+    results: List[Dict[str, Any]] = []
+    for campaign in campaigns:
+        cid = campaign.id
+        total_customers = total_customers_map.get(cid, 0)
+        predicted_customers, high_count, medium_count, low_count = pred_map.get(cid, (0, 0, 0, 0))
+        assigned_customers, pending_calls = assign_map.get(cid, (0, 0))
+        completed_calls, successful_subscriptions = call_map.get(cid, (0, 0))
+
+        conversion_rate = round((successful_subscriptions / completed_calls) * 100, 2) if completed_calls > 0 else 0.0
+        target_progress = round((completed_calls / campaign.target_calls) * 100, 1) if campaign.target_calls > 0 else 0.0
+
+        perf = campaign.to_dict()
+        perf.update({
+            "total_customers": total_customers,
+            "predicted_customers": predicted_customers,
+            "total_prioritized": predicted_customers,
+            "high_priority_count": high_count,
+            "medium_priority_count": medium_count,
+            "low_priority_count": low_count,
+            "assigned_customers": assigned_customers,
+            "unassigned_customers": max(0, predicted_customers - assigned_customers),
+            "pending_calls": pending_calls,
+            "completed_calls": completed_calls,
+            "calls_completed": completed_calls,
+            "successful_subscriptions": successful_subscriptions,
+            "subscriptions": successful_subscriptions,
+            "conversion_rate": conversion_rate,
+            "target_progress": target_progress,
+        })
+        results.append(perf)
+
+    return results
+
+
 def compute_campaign_performance(campaign: Campaign, db: Session) -> Dict[str, Any]:
     """Computes real database performance metrics for a single campaign."""
-    cid = campaign.id
-
-    cust_ids = set()
-    for (uid,) in db.query(Customer.id).filter(Customer.campaign_id == cid).all():
-        cust_ids.add(uid)
-    for (uid,) in db.query(Prediction.customer_id).filter(Prediction.campaign_id == cid).all():
-        cust_ids.add(uid)
-    for (uid,) in db.query(Assignment.customer_id).filter(Assignment.campaign_id == cid).all():
-        cust_ids.add(uid)
-    for (uid,) in db.query(CallLog.customer_id).filter(CallLog.campaign_id == cid).all():
-        cust_ids.add(uid)
-
-    total_customers = len(cust_ids)
-    predicted_customers = db.query(Prediction).filter_by(campaign_id=cid).count()
-    high_count = db.query(Prediction).filter_by(campaign_id=cid, priority="High").count()
-    medium_count = db.query(Prediction).filter_by(campaign_id=cid, priority="Medium").count()
-    low_count = db.query(Prediction).filter_by(campaign_id=cid, priority="Low").count()
-
-    assigned_customers = db.query(Assignment).filter_by(campaign_id=cid).count()
-    pending_calls = (
-        db.query(Assignment)
-        .filter(Assignment.campaign_id == cid, Assignment.status.in_(["pending", "in_progress"]))
-        .count()
-    )
-    completed_calls = db.query(CallLog).filter_by(campaign_id=cid).count()
-    successful_subscriptions = db.query(CallLog).filter_by(campaign_id=cid, call_outcome="Subscribed").count()
-
-    conversion_rate = round((successful_subscriptions / completed_calls) * 100, 2) if completed_calls > 0 else 0.0
-    target_progress = round((completed_calls / campaign.target_calls) * 100, 1) if campaign.target_calls > 0 else 0.0
-
-    perf = campaign.to_dict()
-    perf.update({
-        "total_customers": total_customers,
-        "predicted_customers": predicted_customers,
-        "total_prioritized": predicted_customers,
-        "high_priority_count": high_count,
-        "medium_priority_count": medium_count,
-        "low_priority_count": low_count,
-        "assigned_customers": assigned_customers,
-        "unassigned_customers": max(0, predicted_customers - assigned_customers),
-        "pending_calls": pending_calls,
-        "completed_calls": completed_calls,
-        "calls_completed": completed_calls,
-        "successful_subscriptions": successful_subscriptions,
-        "subscriptions": successful_subscriptions,
-        "conversion_rate": conversion_rate,
-        "target_progress": target_progress,
-    })
-    return perf
+    return compute_campaigns_performance_batch([campaign], db)[0]
 
 
 def score_single_customer_for_campaign(

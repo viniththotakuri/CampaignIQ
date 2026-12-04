@@ -4,6 +4,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Body, Depends, Query
 from fastapi.responses import JSONResponse
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from ..database import get_db
@@ -16,6 +17,7 @@ from ..schemas.campaign import (
 )
 from ..services.campaign_service import (
     compute_campaign_performance,
+    compute_campaigns_performance_batch,
     create_campaign,
     get_campaign_prioritized_customers,
     launch_campaign_with_batch_prioritization,
@@ -44,7 +46,7 @@ def list_campaigns(status: str = Query(default=""), db: Session = Depends(get_db
     if status_filter:
         query = query.filter(Campaign.status == status_filter)
     campaigns = query.all()
-    results = [compute_campaign_performance(c, db) for c in campaigns]
+    results = compute_campaigns_performance_batch(campaigns, db)
     return {"status": "success", "campaigns": results}
 
 
@@ -144,20 +146,42 @@ def api_campaign_performance(campaign_id: int, db: Session = Depends(get_db)):
 
     perf = compute_campaign_performance(campaign, db)
     agents = db.query(User).filter_by(role="agent").order_by(User.id.asc()).all()
+
+    assign_stats = {
+        int(aid): (int(assigned or 0), int(pending or 0))
+        for aid, assigned, pending in (
+            db.query(
+                Assignment.agent_id,
+                func.count(Assignment.id),
+                func.coalesce(
+                    func.sum(case((Assignment.status.in_(["pending", "in_progress"]), 1), else_=0)),
+                    0,
+                ),
+            )
+            .filter(Assignment.campaign_id == campaign_id)
+            .group_by(Assignment.agent_id)
+            .all()
+        )
+    }
+
+    call_stats = {
+        int(aid): (int(calls or 0), int(subs or 0))
+        for aid, calls, subs in (
+            db.query(
+                CallLog.agent_id,
+                func.count(CallLog.id),
+                func.coalesce(func.sum(case((CallLog.call_outcome == "Subscribed", 1), else_=0)), 0),
+            )
+            .filter(CallLog.campaign_id == campaign_id)
+            .group_by(CallLog.agent_id)
+            .all()
+        )
+    }
+
     agent_breakdown = []
     for ag in agents:
-        assigned = db.query(Assignment).filter_by(campaign_id=campaign_id, agent_id=ag.id).count()
-        pending = (
-            db.query(Assignment)
-            .filter(
-                Assignment.campaign_id == campaign_id,
-                Assignment.agent_id == ag.id,
-                Assignment.status.in_(["pending", "in_progress"]),
-            )
-            .count()
-        )
-        calls = db.query(CallLog).filter_by(campaign_id=campaign_id, agent_id=ag.id).count()
-        subs = db.query(CallLog).filter_by(campaign_id=campaign_id, agent_id=ag.id, call_outcome="Subscribed").count()
+        assigned, pending = assign_stats.get(ag.id, (0, 0))
+        calls, subs = call_stats.get(ag.id, (0, 0))
         if assigned > 0 or calls > 0:
             agent_breakdown.append({
                 "agent_id": ag.id,

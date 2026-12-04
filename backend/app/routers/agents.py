@@ -3,6 +3,7 @@
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, Request
+from sqlalchemy import case, func
 from sqlalchemy.orm import Session
 
 from ..database import get_db
@@ -28,24 +29,56 @@ def _opt_int(val: Optional[str]) -> Optional[int]:
 
 @router.get("/api/agents", summary="List calling agents with live workload and conversion metrics")
 def list_agents(db: Session = Depends(get_db)):
-    """Lists calling agents with live workload, capacity, and performance metrics."""
+    """Lists calling agents with live workload, capacity, and performance metrics in 3 queries."""
     agents = db.query(User).filter_by(role="agent").order_by(User.id.asc()).all()
+    if not agents:
+        return {"status": "success", "agents": []}
+
+    agent_ids = [a.id for a in agents]
+
+    assign_stats = {
+        int(aid): (int(total_a or 0), int(pend_a or 0), int(prog_a or 0))
+        for aid, total_a, pend_a, prog_a in (
+            db.query(
+                Assignment.agent_id,
+                func.count(Assignment.id),
+                func.coalesce(func.sum(case((Assignment.status == "pending", 1), else_=0)), 0),
+                func.coalesce(func.sum(case((Assignment.status == "in_progress", 1), else_=0)), 0),
+            )
+            .filter(Assignment.agent_id.in_(agent_ids))
+            .group_by(Assignment.agent_id)
+            .all()
+        )
+    }
+
+    call_stats = {
+        int(aid): (int(total_c or 0), int(subs_c or 0))
+        for aid, total_c, subs_c in (
+            db.query(
+                CallLog.agent_id,
+                func.count(CallLog.id),
+                func.coalesce(func.sum(case((CallLog.call_outcome == "Subscribed", 1), else_=0)), 0),
+            )
+            .filter(CallLog.agent_id.in_(agent_ids))
+            .group_by(CallLog.agent_id)
+            .all()
+        )
+    }
+
     results = []
     for agent in agents:
         a_dict = agent.to_dict()
-        pending_load = db.query(Assignment).filter_by(agent_id=agent.id, status="pending").count()
-        in_progress_load = db.query(Assignment).filter_by(agent_id=agent.id, status="in_progress").count()
+        total_assigned, pending_load, in_progress_load = assign_stats.get(agent.id, (0, 0, 0))
         active_workload = pending_load + in_progress_load
         max_cap = agent.max_capacity if (agent.max_capacity and agent.max_capacity > 0) else 50
-        calls_completed = db.query(CallLog).filter_by(agent_id=agent.id).count()
-        subscriptions = db.query(CallLog).filter_by(agent_id=agent.id, call_outcome="Subscribed").count()
+        calls_completed, subscriptions = call_stats.get(agent.id, (0, 0))
 
         a_dict["pending_load"] = pending_load
         a_dict["in_progress_load"] = in_progress_load
         a_dict["active_workload"] = active_workload
         a_dict["max_capacity"] = max_cap
         a_dict["available_capacity"] = max(0, max_cap - active_workload) if agent.is_active else 0
-        a_dict["total_assigned"] = db.query(Assignment).filter_by(agent_id=agent.id).count()
+        a_dict["total_assigned"] = total_assigned
         a_dict["calls_completed"] = calls_completed
         a_dict["subscriptions"] = subscriptions
         a_dict["conversion_rate"] = round((subscriptions / calls_completed) * 100, 2) if calls_completed > 0 else 0.0

@@ -65,7 +65,7 @@
   --radius-md: 10px;
   --radius-lg: 14px;
   --radius-full: 9999px;
-
+ 
   --shadow-xs: 0 1px 2px 0 rgba(15, 23, 42, 0.05);
   --shadow-sm: 0 1px 3px 0 rgba(15, 23, 42, 0.08), 0 1px 2px -1px rgba(15, 23, 42, 0.08);
   --shadow-md: 0 4px 6px -1px rgba(15, 23, 42, 0.08), 0 2px 4px -2px rgba(15, 23, 42, 0.06);
@@ -396,6 +396,7 @@ body {
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-xs);
   padding: 1.5rem;
+  min-width: 0;
   transition: box-shadow var(--transition-fast);
 }
 
@@ -521,9 +522,16 @@ body {
 /* Charts Grid */
 .charts-grid {
   display: grid;
-  grid-template-columns: 2fr 1fr;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
   gap: 1.5rem;
   margin-bottom: 1.75rem;
+}
+
+.charts-grid > .card,
+.charts-grid-3 > .card,
+.overview-two-col > .card {
+  min-width: 0;
+  overflow: hidden;
 }
 
 @media (max-width: 1080px) {
@@ -536,6 +544,12 @@ body {
   position: relative;
   height: 280px;
   width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+.chart-wrapper canvas {
+  max-width: 100% !important;
 }
 
 /* ==========================================================================
@@ -1094,7 +1108,7 @@ textarea.form-control {
 
 .charts-grid-3 {
   display: grid;
-  grid-template-columns: 1.4fr 1fr 1.4fr;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1.4fr);
   gap: 1.25rem;
   margin-bottom: 1.5rem;
 }

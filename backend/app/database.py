@@ -52,7 +52,7 @@ if IS_SQLITE:
     engine_kwargs["connect_args"] = {"check_same_thread": False}
 else:
     engine_kwargs["pool_pre_ping"] = True
-    engine_kwargs["pool_recycle"] = 3600
+    engine_kwargs["pool_recycle"] = 300
     engine_kwargs["pool_size"] = 10
     engine_kwargs["max_overflow"] = 20
 
@@ -115,10 +115,35 @@ def _apply_safe_migrations():
                     q_col = _quote_ident(col_name)
                     conn.execute(text(f"ALTER TABLE {q_table} ADD COLUMN {q_col} {col_def}"))
 
-        if "customers" in existing_tables:
-            existing_indexes = {idx["name"] for idx in inspector.get_indexes("customers")}
-            if "ix_customers_campaign_id" not in existing_indexes:
-                conn.execute(text("CREATE INDEX ix_customers_campaign_id ON customers (campaign_id)"))
+        index_specs = {
+            "customers": [
+                ("ix_customers_campaign_id", "campaign_id"),
+            ],
+            "predictions": [
+                ("ix_predictions_campaign_priority", "campaign_id, priority"),
+                ("ix_predictions_campaign_customer", "campaign_id, customer_id"),
+            ],
+            "assignments": [
+                ("ix_assignments_agent_status", "agent_id, status"),
+                ("ix_assignments_campaign_status", "campaign_id, status"),
+            ],
+            "call_logs": [
+                ("ix_call_logs_campaign_outcome", "campaign_id, call_outcome"),
+                ("ix_call_logs_agent_outcome", "agent_id, call_outcome"),
+            ],
+            "followups": [
+                ("ix_followups_status_sched", "status, scheduled_date"),
+                ("ix_followups_agent_status", "agent_id, status"),
+            ],
+        }
+        for table_name, idx_list in index_specs.items():
+            if table_name not in existing_tables:
+                continue
+            existing_indexes = {idx["name"] for idx in inspector.get_indexes(table_name)}
+            q_table = _quote_ident(table_name)
+            for idx_name, idx_cols in idx_list:
+                if idx_name not in existing_indexes:
+                    conn.execute(text(f"CREATE INDEX {idx_name} ON {q_table} ({idx_cols})"))
 
 
 def init_db():

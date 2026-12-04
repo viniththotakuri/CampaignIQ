@@ -4,6 +4,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import FileResponse, JSONResponse
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..database import get_db, get_masked_database_url
@@ -57,14 +58,25 @@ def health_check(db: Session = Depends(get_db)):
     db_ok = False
     counts = {}
     try:
+        row = db.execute(
+            select(
+                select(func.count(User.id)).scalar_subquery(),
+                select(func.count(Customer.id)).scalar_subquery(),
+                select(func.count(Campaign.id)).scalar_subquery(),
+                select(func.count(Prediction.id)).scalar_subquery(),
+                select(func.count(Assignment.id)).scalar_subquery(),
+                select(func.count(CallLog.id)).scalar_subquery(),
+                select(func.count(FollowUp.id)).scalar_subquery(),
+            )
+        ).one()
         counts = {
-            "users": db.query(User).count(),
-            "customers": db.query(Customer).count(),
-            "campaigns": db.query(Campaign).count(),
-            "predictions": db.query(Prediction).count(),
-            "assignments": db.query(Assignment).count(),
-            "call_logs": db.query(CallLog).count(),
-            "followups": db.query(FollowUp).count(),
+            "users": int(row[0] or 0),
+            "customers": int(row[1] or 0),
+            "campaigns": int(row[2] or 0),
+            "predictions": int(row[3] or 0),
+            "assignments": int(row[4] or 0),
+            "call_logs": int(row[5] or 0),
+            "followups": int(row[6] or 0),
         }
         db_ok = True
     except Exception as exc:
