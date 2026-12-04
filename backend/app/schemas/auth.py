@@ -9,6 +9,10 @@ class LoginRequest(BaseModel):
     password: str = Field(..., examples=["leader123"])
 
 
+class RoleSelectRequest(BaseModel):
+    role: str = Field(..., examples=["leader"])
+
+
 class UserOut(BaseModel):
     id: int
     username: str

@@ -171,16 +171,16 @@ function getInitials(fullName) {
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
 
-function showLoginScreen(errorMessage = "") {
+function showRoleSelectScreen(errorMessage = "") {
   document.querySelectorAll(".modal-overlay.active").forEach(m => m.classList.remove("active"));
   clearInterval(state.callTimerInterval);
 
   const appShell = document.getElementById("appShell");
-  const loginScreen = document.getElementById("loginScreen");
+  const roleScreen = document.getElementById("roleSelectScreen");
   if (appShell) appShell.style.display = "none";
-  if (loginScreen) loginScreen.style.display = "flex";
+  if (roleScreen) roleScreen.style.display = "flex";
 
-  const errBox = document.getElementById("loginErrorAlert");
+  const errBox = document.getElementById("roleSelectErrorAlert");
   if (errBox) {
     if (errorMessage) {
       errBox.textContent = errorMessage;
@@ -190,9 +190,6 @@ function showLoginScreen(errorMessage = "") {
       errBox.style.display = "none";
     }
   }
-
-  const pwdInput = document.getElementById("loginPassword");
-  if (pwdInput) pwdInput.value = "";
 }
 
 function resetUserState() {
@@ -211,19 +208,19 @@ function resetUserState() {
   });
   state.charts = {};
 
-  document.getElementById("sidebarUserName").textContent = "Not signed in";
+  document.getElementById("sidebarUserName").textContent = "Not selected";
   document.getElementById("sidebarAvatar").textContent = "--";
   document.getElementById("sidebarUserRole").textContent = "--";
-  document.getElementById("sidebarRoleLabel").textContent = "Signed Out";
+  document.getElementById("sidebarRoleLabel").textContent = "Select Role";
 }
 
 function handleSessionExpired() {
   if (!state.currentUser) return;
   resetUserState();
-  showLoginScreen("Your session has expired. Please sign in again.");
+  showRoleSelectScreen("Session reset. Please select a workspace role to continue.");
 }
 
-function applyAuthenticatedUser(user) {
+function applySelectedRoleUser(user) {
   state.currentUser = user;
   const role = (user.role || "").toLowerCase();
 
@@ -249,9 +246,9 @@ function applyAuthenticatedUser(user) {
     document.getElementById("sidebarUserRole").textContent = "Calling Agent Workspace";
   }
 
-  const loginScreen = document.getElementById("loginScreen");
+  const roleScreen = document.getElementById("roleSelectScreen");
   const appShell = document.getElementById("appShell");
-  if (loginScreen) loginScreen.style.display = "none";
+  if (roleScreen) roleScreen.style.display = "none";
   if (appShell) appShell.style.display = "flex";
 
   navigateToView(role === "leader" ? "leader-dashboard" : "agent-dashboard");
@@ -261,80 +258,62 @@ async function restoreSession() {
   try {
     const res = await apiRequest("/api/auth/me", { suppressToast: true });
     if (res && res.user) {
-      applyAuthenticatedUser(res.user);
+      applySelectedRoleUser(res.user);
       return;
     }
     resetUserState();
-    showLoginScreen();
+    showRoleSelectScreen();
   } catch (_err) {
     resetUserState();
-    showLoginScreen();
+    showRoleSelectScreen();
   }
 }
 
-async function handleLoginSubmit(e) {
-  e.preventDefault();
-  const usernameEl = document.getElementById("loginUsername");
-  const passwordEl = document.getElementById("loginPassword");
-  const errBox = document.getElementById("loginErrorAlert");
-  const btn = document.getElementById("btnLoginSubmit");
-
-  const username = (usernameEl.value || "").trim();
-  const password = passwordEl.value || "";
-
-  if (!username || !password.trim()) {
-    if (errBox) {
-      errBox.textContent = "Please enter both username and password.";
-      errBox.style.display = "block";
-    }
-    return;
-  }
+async function selectWorkspaceRole(role) {
+  const errBox = document.getElementById("roleSelectErrorAlert");
+  const buttons = document.querySelectorAll(".role-option-card");
 
   if (errBox) {
     errBox.textContent = "";
     errBox.style.display = "none";
   }
-
-  btn.disabled = true;
-  btn.innerHTML = `<span class="spinner-inline"></span> Signing in...`;
+  buttons.forEach(btn => { btn.disabled = true; });
 
   try {
-    const res = await apiRequest("/api/auth/login", {
+    const res = await apiRequest("/api/auth/select-role", {
       method: "POST",
-      body: { username, password },
+      body: { role },
       suppressToast: true
     });
     if (res && res.user) {
-      showToast(res.message || `Welcome, ${res.user.full_name}!`);
-      applyAuthenticatedUser(res.user);
+      showToast(res.message || `Switched to ${role} workspace.`);
+      applySelectedRoleUser(res.user);
     } else {
-      throw new Error("Invalid authentication response from server.");
+      throw new Error("Unable to enter selected workspace.");
     }
   } catch (err) {
     if (errBox) {
-      errBox.textContent = err.message || "Invalid username or password.";
+      errBox.textContent = err.message || "Failed to load selected workspace.";
       errBox.style.display = "block";
     }
   } finally {
-    btn.disabled = false;
-    btn.textContent = "Sign In";
+    buttons.forEach(btn => { btn.disabled = false; });
   }
 }
 
-async function handleLogout() {
+async function handleSwitchRole() {
   try {
     await apiRequest("/api/auth/logout", { method: "POST", suppressToast: true });
   } catch (_err) {
-    // Always clear frontend state even if network/session already expired
+    // Always return to role selection even if session already expired
   }
   resetUserState();
-  showLoginScreen();
-  showToast("Signed out successfully.", "info");
+  showRoleSelectScreen();
 }
 
 function navigateToView(viewId) {
   if (!state.currentUser) {
-    showLoginScreen();
+    showRoleSelectScreen();
     return;
   }
 
@@ -2287,14 +2266,18 @@ function setupEventListeners() {
     });
   });
 
-  // Authentication Form & Logout
-  const loginForm = document.getElementById("loginForm");
-  if (loginForm) {
-    loginForm.addEventListener("submit", handleLoginSubmit);
+  // Role Selection & Workspace Switching (Demo Mode - No Login)
+  const btnSelectLeader = document.getElementById("btnSelectLeader");
+  if (btnSelectLeader) {
+    btnSelectLeader.addEventListener("click", () => selectWorkspaceRole("leader"));
   }
-  const btnLogout = document.getElementById("btnLogout");
-  if (btnLogout) {
-    btnLogout.addEventListener("click", handleLogout);
+  const btnSelectAgent = document.getElementById("btnSelectAgent");
+  if (btnSelectAgent) {
+    btnSelectAgent.addEventListener("click", () => selectWorkspaceRole("agent"));
+  }
+  const btnSwitchRole = document.getElementById("btnSwitchRole");
+  if (btnSwitchRole) {
+    btnSwitchRole.addEventListener("click", handleSwitchRole);
   }
 
   // New / Edit Campaign Modal

@@ -273,3 +273,39 @@ def test_ml_prediction_bounds_and_invalid_json(leader_client):
     assert 0.0 <= pred["subscription_probability"] <= 1.0
     assert 0.0 <= pred["subscription_percentage"] <= 100.0
     assert pred["selected_model"] in {"Original XGBoost", "Missingness-Aware V2"}
+
+
+# ============================================================================
+# 5. DEMONSTRATION ROLE-SELECTION FLOW TESTS
+# ============================================================================
+
+
+def test_role_selection_screen_has_no_login_form(client):
+    res = client.get("/")
+    assert res.status_code == 200
+    html = res.text
+    assert 'id="roleSelectScreen"' in html
+    assert 'id="btnSelectLeader"' in html
+    assert 'id="btnSelectAgent"' in html
+    assert 'id="btnSwitchRole"' in html
+    assert 'id="loginForm"' not in html
+    assert 'type="password"' not in html
+
+
+def test_select_role_leader_and_agent_switching(client):
+    # Invalid role rejected
+    res_bad = client.post("/api/auth/select-role", json={"role": "admin"})
+    assert res_bad.status_code == 400
+
+    # Select Leader -> Leader dashboard accessible
+    res_leader = client.post("/api/auth/select-role", json={"role": "leader"})
+    assert res_leader.status_code == 200
+    assert res_leader.json()["user"]["role"] == "leader"
+    assert client.get("/api/analytics/leader-dashboard").status_code == 200
+
+    # Switch directly to Agent without login -> Agent dashboard & queue accessible
+    res_agent = client.post("/api/auth/select-role", json={"role": "agent"})
+    assert res_agent.status_code == 200
+    assert res_agent.json()["user"]["role"] == "agent"
+    assert client.get("/api/agent/queue").status_code == 200
+    assert client.get("/api/analytics/agent-dashboard").status_code == 200
