@@ -41,7 +41,7 @@ def build_database_url() -> str:
     else:
         credentials = quote_plus(user)
 
-    return f"mysql+pymysql://{credentials}@{host}:{port}/{database}?charset=utf8mb4"
+   return f"mysql+pymysql://{credentials}@{host}:{port}/{database}?charset=utf8mb4&ssl_verify_cert=true&ssl_verify_identity=true"
 
 
 DATABASE_URL = build_database_url()
