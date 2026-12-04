@@ -13,8 +13,14 @@ ENV/
 
 # Secrets
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+
+# Database backups & local SQLite files
+backup/
+*.db
+*.sqlite
+*.sqlite3
 
 # Jupyter
 .ipynb_checkpoints/

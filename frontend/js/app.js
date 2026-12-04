@@ -5,15 +5,10 @@
 
 // Application State
 const state = {
-  currentUser: {
-    id: 1,
-    username: "leader",
-    full_name: "Vikram Malhotra",
-    role: "leader"
-  },
-  activeView: "leader-dashboard",
+  currentUser: null,
+  activeView: null,
   overviewCampaignId: "", // Empty = global overview
-  activeCampaignId: 1,
+  activeCampaignId: null,
   callingCustomer: null,
   callTimerInterval: null,
   callTimerSeconds: 0,
@@ -54,9 +49,27 @@ function escapeHtml(value) {
     .replace(/'/g, "&#39;");
 }
 
+function _friendlyHttpError(status) {
+  switch (status) {
+    case 400: return "Invalid request. Please check your input.";
+    case 401: return "Your session has expired. Please sign in again.";
+    case 403: return "You do not have permission to perform this action.";
+    case 404: return "The requested resource was not found.";
+    case 409: return "A conflict occurred (duplicate or restricted record).";
+    case 422: return "Validation failed. Please check your input fields.";
+    default:
+      return status >= 500
+        ? "Server error occurred. Please try again later."
+        : `Request failed with status ${status}`;
+  }
+}
+
 async function apiRequest(endpoint, options = {}) {
   try {
-    const config = { ...options };
+    const config = {
+      credentials: "same-origin",
+      ...options
+    };
     const isFormData = config.body instanceof FormData;
 
     if (!isFormData) {
@@ -69,11 +82,35 @@ async function apiRequest(endpoint, options = {}) {
       }
     }
 
-    const response = await fetch(endpoint, config);
-    const data = await response.json();
+    let response;
+    try {
+      response = await fetch(endpoint, config);
+    } catch (_networkErr) {
+      throw new Error("Network error: unable to reach the server. Please check your connection.");
+    }
+
+    const contentType = (response.headers.get("content-type") || "").toLowerCase();
+    const rawText = await response.text();
+    let data = {};
+
+    if (rawText && rawText.trim().length > 0) {
+      if (contentType.includes("application/json") || rawText.trim().startsWith("{") || rawText.trim().startsWith("[")) {
+        try {
+          data = JSON.parse(rawText);
+        } catch (_parseErr) {
+          data = {};
+        }
+      }
+    }
 
     if (!response.ok) {
-      const err = new Error(data.message || `Request failed with status ${response.status}`);
+      if (response.status === 401 && !endpoint.startsWith("/api/auth/login") && !endpoint.startsWith("/api/auth/me")) {
+        handleSessionExpired();
+      }
+      const message = (data && typeof data.message === "string" && data.message.trim())
+        ? data.message
+        : _friendlyHttpError(response.status);
+      const err = new Error(message);
       err.payload = data;
       err.status = response.status;
       throw err;
@@ -81,9 +118,9 @@ async function apiRequest(endpoint, options = {}) {
 
     return data;
   } catch (error) {
-    console.error(`API Error on [${endpoint}]:`, error);
+    console.error(`API Error on [${endpoint}]:`, error.message);
     if (!options.suppressToast) {
-      showToast(error.message, "error");
+      showToast(error.message || "An unexpected error occurred.", "error");
     }
     throw error;
   }
@@ -115,59 +152,205 @@ function statusBadgeClass(status) {
 }
 
 // ============================================================================
-// ROLE SWITCHING & WORKSPACE NAVIGATION
+// AUTHENTICATION, SESSION MANAGEMENT & WORKSPACE NAVIGATION
 // ============================================================================
 
-function switchUserRole(username, role) {
-  const userMap = {
-    leader: { id: 1, full_name: "Vikram Malhotra", role: "leader", initials: "VM" },
-    agent1: { id: 2, full_name: "Rahul Sharma", role: "agent", initials: "RS" },
-    agent2: { id: 3, full_name: "Priya Patel", role: "agent", initials: "PP" },
-    agent3: { id: 4, full_name: "Amit Verma", role: "agent", initials: "AV" }
-  };
+const LEADER_VIEWS = new Set([
+  "leader-dashboard", "customers", "campaigns", "predictions",
+  "agents", "calls", "followups", "analytics"
+]);
+const AGENT_VIEWS = new Set([
+  "agent-dashboard", "agent-queue", "agent-history",
+  "agent-followups", "agent-performance"
+]);
 
-  const target = userMap[username] || userMap.leader;
-  state.currentUser = {
-    id: target.id,
-    username: username,
-    full_name: target.full_name,
-    role: target.role
-  };
+function getInitials(fullName) {
+  const parts = String(fullName || "").trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return "--";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
 
-  document.getElementById("sidebarUserName").textContent = target.full_name;
-  document.getElementById("sidebarAvatar").textContent = target.initials;
+function showLoginScreen(errorMessage = "") {
+  document.querySelectorAll(".modal-overlay.active").forEach(m => m.classList.remove("active"));
+  clearInterval(state.callTimerInterval);
+
+  const appShell = document.getElementById("appShell");
+  const loginScreen = document.getElementById("loginScreen");
+  if (appShell) appShell.style.display = "none";
+  if (loginScreen) loginScreen.style.display = "flex";
+
+  const errBox = document.getElementById("loginErrorAlert");
+  if (errBox) {
+    if (errorMessage) {
+      errBox.textContent = errorMessage;
+      errBox.style.display = "block";
+    } else {
+      errBox.textContent = "";
+      errBox.style.display = "none";
+    }
+  }
+
+  const pwdInput = document.getElementById("loginPassword");
+  if (pwdInput) pwdInput.value = "";
+}
+
+function resetUserState() {
+  state.currentUser = null;
+  state.activeView = null;
+  state.activeCampaignId = null;
+  state.overviewCampaignId = "";
+  state.assignmentsCampaignId = "";
+  state.agentQueueCampaignId = "";
+  state.callingCustomer = null;
+  state.agentDetailCustomer = null;
+  clearInterval(state.callTimerInterval);
+
+  Object.values(state.charts || {}).forEach(chart => {
+    if (chart && typeof chart.destroy === "function") chart.destroy();
+  });
+  state.charts = {};
+
+  document.getElementById("sidebarUserName").textContent = "Not signed in";
+  document.getElementById("sidebarAvatar").textContent = "--";
+  document.getElementById("sidebarUserRole").textContent = "--";
+  document.getElementById("sidebarRoleLabel").textContent = "Signed Out";
+}
+
+function handleSessionExpired() {
+  if (!state.currentUser) return;
+  resetUserState();
+  showLoginScreen("Your session has expired. Please sign in again.");
+}
+
+function applyAuthenticatedUser(user) {
+  state.currentUser = user;
+  const role = (user.role || "").toLowerCase();
+
+  document.getElementById("sidebarUserName").textContent = user.full_name || user.username;
+  document.getElementById("sidebarAvatar").textContent = getInitials(user.full_name || user.username);
 
   const rolePill = document.getElementById("sidebarRolePill");
   const roleLabel = document.getElementById("sidebarRoleLabel");
   const navGroupLeader = document.getElementById("navGroupLeader");
   const navGroupAgent = document.getElementById("navGroupAgent");
 
-  if (target.role === "leader") {
+  if (role === "leader") {
     rolePill.className = "role-pill leader";
     roleLabel.textContent = "Team Leader";
     navGroupLeader.style.display = "block";
     navGroupAgent.style.display = "none";
     document.getElementById("sidebarUserRole").textContent = "Call Center Leader";
-    navigateToView("leader-dashboard");
   } else {
     rolePill.className = "role-pill agent";
     roleLabel.textContent = "Calling Agent";
     navGroupLeader.style.display = "none";
     navGroupAgent.style.display = "block";
     document.getElementById("sidebarUserRole").textContent = "Calling Agent Workspace";
-    navigateToView("agent-dashboard");
   }
 
-  closeModal("modalSwitchUser");
-  showToast(`Switched workspace to ${target.full_name} (${target.role.toUpperCase()})`);
+  const loginScreen = document.getElementById("loginScreen");
+  const appShell = document.getElementById("appShell");
+  if (loginScreen) loginScreen.style.display = "none";
+  if (appShell) appShell.style.display = "flex";
+
+  navigateToView(role === "leader" ? "leader-dashboard" : "agent-dashboard");
+}
+
+async function restoreSession() {
+  try {
+    const res = await apiRequest("/api/auth/me", { suppressToast: true });
+    if (res && res.user) {
+      applyAuthenticatedUser(res.user);
+      return;
+    }
+    resetUserState();
+    showLoginScreen();
+  } catch (_err) {
+    resetUserState();
+    showLoginScreen();
+  }
+}
+
+async function handleLoginSubmit(e) {
+  e.preventDefault();
+  const usernameEl = document.getElementById("loginUsername");
+  const passwordEl = document.getElementById("loginPassword");
+  const errBox = document.getElementById("loginErrorAlert");
+  const btn = document.getElementById("btnLoginSubmit");
+
+  const username = (usernameEl.value || "").trim();
+  const password = passwordEl.value || "";
+
+  if (!username || !password.trim()) {
+    if (errBox) {
+      errBox.textContent = "Please enter both username and password.";
+      errBox.style.display = "block";
+    }
+    return;
+  }
+
+  if (errBox) {
+    errBox.textContent = "";
+    errBox.style.display = "none";
+  }
+
+  btn.disabled = true;
+  btn.innerHTML = `<span class="spinner-inline"></span> Signing in...`;
+
+  try {
+    const res = await apiRequest("/api/auth/login", {
+      method: "POST",
+      body: { username, password },
+      suppressToast: true
+    });
+    if (res && res.user) {
+      showToast(res.message || `Welcome, ${res.user.full_name}!`);
+      applyAuthenticatedUser(res.user);
+    } else {
+      throw new Error("Invalid authentication response from server.");
+    }
+  } catch (err) {
+    if (errBox) {
+      errBox.textContent = err.message || "Invalid username or password.";
+      errBox.style.display = "block";
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Sign In";
+  }
+}
+
+async function handleLogout() {
+  try {
+    await apiRequest("/api/auth/logout", { method: "POST", suppressToast: true });
+  } catch (_err) {
+    // Always clear frontend state even if network/session already expired
+  }
+  resetUserState();
+  showLoginScreen();
+  showToast("Signed out successfully.", "info");
 }
 
 function navigateToView(viewId) {
+  if (!state.currentUser) {
+    showLoginScreen();
+    return;
+  }
+
+  const userRole = (state.currentUser.role || "").toLowerCase();
+
   // Map legacy 'assignments' navigation calls into Agent Management -> Workload Assignments tab
   let resolvedView = viewId;
   if (viewId === "assignments") {
     resolvedView = "agents";
     state.activeAgentTab = "assignments";
+  }
+
+  if (userRole === "leader" && AGENT_VIEWS.has(resolvedView)) {
+    resolvedView = "leader-dashboard";
+  } else if (userRole === "agent" && LEADER_VIEWS.has(resolvedView)) {
+    resolvedView = "agent-dashboard";
   }
 
   state.activeView = resolvedView;
@@ -284,7 +467,9 @@ async function syncCampaignDropdowns() {
     const data = await apiRequest("/api/campaigns", { suppressToast: true });
     const campaigns = data.campaigns || [];
 
-    if (campaigns.length && !campaigns.some(c => c.id === state.activeCampaignId)) {
+    if (!campaigns.length) {
+      state.activeCampaignId = null;
+    } else if (!state.activeCampaignId || !campaigns.some(c => c.id === state.activeCampaignId)) {
       const firstActive = campaigns.find(c => c.status === "active") || campaigns[0];
       state.activeCampaignId = firstActive.id;
     }
@@ -298,7 +483,9 @@ async function syncCampaignDropdowns() {
 
     const prioSelect = document.getElementById("selectPrioritizationCampaign");
     if (prioSelect) {
-      prioSelect.innerHTML = campaigns.map(c => `<option value="${c.id}" ${c.id === state.activeCampaignId ? "selected" : ""}>${escapeHtml(c.name)} (${c.total_prioritized} scored)</option>`).join("");
+      prioSelect.innerHTML = campaigns.length
+        ? campaigns.map(c => `<option value="${c.id}" ${c.id === state.activeCampaignId ? "selected" : ""}>${escapeHtml(c.name)} (${c.total_prioritized} scored)</option>`).join("")
+        : `<option value="">No campaigns available</option>`;
     }
 
     const custCampFilter = document.getElementById("filterCustCampaign");
@@ -340,7 +527,7 @@ async function loadLeaderDashboard() {
     // 6 KPI Cards
     document.getElementById("kpiTotalCustomers").textContent = kpis.total_customers ?? kpis.total_pool;
     document.getElementById("kpiTotalCustomersSub").textContent =
-      state.overviewCampaignId ? `In selected campaign (${kpis.total_pool} global pool)` : `${kpis.total_pool} registered in SQLite DB`;
+      state.overviewCampaignId ? `In selected campaign (${kpis.total_pool} global pool)` : `${kpis.total_pool} registered in MySQL DB`;
 
     document.getElementById("kpiActiveCampaigns").textContent = kpis.active_campaigns ?? 0;
     document.getElementById("kpiActiveCampaignsSub").textContent = `Out of ${kpis.total_campaigns ?? 0} total campaigns`;
@@ -497,7 +684,7 @@ function renderRecentCampaignsTable(campaigns) {
 async function loadCustomerPool() {
   const tbody = document.getElementById("customersTableTbody");
   if (tbody) {
-    tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; padding: 2rem; color: var(--color-text-muted);"><span class="spinner-inline spinner-dark"></span> Loading customers from SQLite...</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; padding: 2rem; color: var(--color-text-muted);"><span class="spinner-inline spinner-dark"></span> Loading customers from database...</td></tr>`;
   }
   try {
     await syncCampaignDropdowns();
@@ -1069,7 +1256,24 @@ async function submitCsvImport() {
 // 3. CAMPAIGNS, PRIORITIZATION, AGENTS, ASSIGNMENTS, CALLS, FOLLOWUPS, ANALYTICS
 // ============================================================================
 
+function clearCampaignFormError() {
+  const alertBox = document.getElementById("campFormAlert");
+  if (alertBox) {
+    alertBox.style.display = "none";
+    alertBox.textContent = "";
+  }
+}
+
+function showCampaignFormError(message) {
+  const alertBox = document.getElementById("campFormAlert");
+  if (alertBox) {
+    alertBox.textContent = message;
+    alertBox.style.display = "block";
+  }
+}
+
 function openNewCampaignModal() {
+  clearCampaignFormError();
   document.getElementById("campaignModalTitle").textContent = "Create Telemarketing Campaign";
   document.getElementById("btnSubmitNewCampaign").textContent = "Create Campaign";
   document.getElementById("editCampId").value = "";
@@ -1079,12 +1283,13 @@ function openNewCampaignModal() {
   document.getElementById("newCampStartDate").value = "";
   document.getElementById("newCampEndDate").value = "";
   document.getElementById("newCampTarget").value = "50";
-  document.getElementById("newCampStatus").value = "active";
+  document.getElementById("newCampStatus").value = "created";
   document.getElementById("groupCampInitialStatus").style.display = "block";
   openModal("modalNewCampaign");
 }
 
 async function openEditCampaignModal(campaignId) {
+  clearCampaignFormError();
   try {
     const res = await apiRequest(`/api/campaigns/${campaignId}`);
     const c = res.campaign;
@@ -1250,20 +1455,31 @@ async function loadPrioritizationView() {
 }
 
 async function loadPredictions() {
+  const tbody = document.getElementById("prioritizedCustomersTbody");
+  const pageInfo = document.getElementById("predictionsPageInfo");
+  const btnPrev = document.getElementById("btnPredictionsPrev");
+  const btnNext = document.getElementById("btnPredictionsNext");
+
+  if (!state.activeCampaignId) {
+    if (pageInfo) pageInfo.textContent = "No campaigns available";
+    if (btnPrev) btnPrev.disabled = true;
+    if (btnNext) btnNext.disabled = true;
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="8" class="empty-state">No campaigns available. Create a campaign to view prioritized customers.</td></tr>`;
+    }
+    return;
+  }
+
   try {
     const priority = document.getElementById("selectPriorityFilter").value;
     const page = state.predictionsPage || 1;
     const pageSize = state.predictionsPageSize || 10;
 
-    let url = `/api/campaigns/${state.activeCampaignId || 1}/prioritized-customers?page=${page}&page_size=${pageSize}`;
+    let url = `/api/campaigns/${state.activeCampaignId}/prioritized-customers?page=${page}&page_size=${pageSize}`;
     if (priority) url += `&priority=${encodeURIComponent(priority)}`;
 
     const data = await apiRequest(url);
     const customers = data.customers || [];
-    const tbody = document.getElementById("prioritizedCustomersTbody");
-    const pageInfo = document.getElementById("predictionsPageInfo");
-    const btnPrev = document.getElementById("btnPredictionsPrev");
-    const btnNext = document.getElementById("btnPredictionsNext");
 
     if (pageInfo) {
       const totalCount = data.total_count !== undefined ? data.total_count : customers.length;
@@ -1826,10 +2042,10 @@ function initiateCallModal(customer) {
   document.getElementById("callModalCustPhone").textContent = customer.customer_phone;
   document.getElementById("callModalAssignmentId").value = customer.assignment_id || "";
   document.getElementById("callModalCustomerId").value = customer.customer_id;
-  document.getElementById("callModalCampaignId").value = customer.campaign_id || state.activeCampaignId || 1;
+  document.getElementById("callModalCampaignId").value = customer.campaign_id || state.activeCampaignId || "";
 
   document.getElementById("callModalProfileDetails").innerHTML = `
-    <span>${customer.age ? `${customer.age} yrs, ${escapeHtml(customer.job || "Client")}` : "Demographics verified"} &bull; <strong>${escapeHtml(customer.campaign_name || `Campaign #${customer.campaign_id || 1}`)}</strong></span>
+    <span>${customer.age ? `${customer.age} yrs, ${escapeHtml(customer.job || "Client")}` : "Demographics verified"} &bull; <strong>${escapeHtml(customer.campaign_name || (customer.campaign_id ? `Campaign #${customer.campaign_id}` : "General Outreach"))}</strong></span>
     <span class="badge ${customer.priority === "High" ? "badge-high" : customer.priority === "Low" ? "badge-low" : "badge-med"}">${escapeHtml(customer.priority || "Medium")} Propensity (${customer.subscription_percentage ?? 50}%)</span>
   `;
 
@@ -1885,13 +2101,19 @@ async function submitCallOutcome() {
   const payload = {
     assignment_id: assignmentId ? parseInt(assignmentId, 10) : null,
     customer_id: parseInt(customerId, 10),
-    agent_id: state.currentUser.id,
-    campaign_id: campaignId ? parseInt(campaignId, 10) : 1,
+    campaign_id: campaignId ? parseInt(campaignId, 10) : null,
     call_outcome: outcomeRadio.value,
     duration_seconds: state.callTimerSeconds,
     remarks: remarks,
     followup_date: followupDate || null
   };
+
+  const btn = document.getElementById("btnSaveCallOutcome");
+  const origText = btn ? btn.textContent : "Save Disposition";
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = `<span class="spinner-inline"></span> Saving...`;
+  }
 
   try {
     clearInterval(state.callTimerInterval);
@@ -1906,6 +2128,11 @@ async function submitCallOutcome() {
     await loadViewData(state.activeView);
   } catch (err) {
     // Handled in apiRequest
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = origText;
+    }
   }
 }
 
@@ -2060,14 +2287,15 @@ function setupEventListeners() {
     });
   });
 
-  // Switch User Modal
-  document.getElementById("btnQuickSwitch").addEventListener("click", () => openModal("modalSwitchUser"));
-  document.getElementById("btnCloseSwitchUserModal").addEventListener("click", () => closeModal("modalSwitchUser"));
-  document.querySelectorAll(".user-switch-card").forEach(card => {
-    card.addEventListener("click", () => {
-      switchUserRole(card.getAttribute("data-username"), card.getAttribute("data-role"));
-    });
-  });
+  // Authentication Form & Logout
+  const loginForm = document.getElementById("loginForm");
+  if (loginForm) {
+    loginForm.addEventListener("submit", handleLoginSubmit);
+  }
+  const btnLogout = document.getElementById("btnLogout");
+  if (btnLogout) {
+    btnLogout.addEventListener("click", handleLogout);
+  }
 
   // New / Edit Campaign Modal
   const btnNewCamp = document.getElementById("btnOpenNewCampaignModal");
@@ -2079,19 +2307,38 @@ function setupEventListeners() {
   document.getElementById("btnCancelNewCampaignModal").addEventListener("click", () => closeModal("modalNewCampaign"));
 
   document.getElementById("btnSubmitNewCampaign").addEventListener("click", async () => {
+    clearCampaignFormError();
     const editId = document.getElementById("editCampId").value;
     const name = document.getElementById("newCampName").value.trim();
     const product = document.getElementById("newCampProduct").value.trim() || "Term Deposit";
     const desc = document.getElementById("newCampDescription").value.trim();
     const start_date = document.getElementById("newCampStartDate").value || null;
     const end_date = document.getElementById("newCampEndDate").value || null;
-    const target = document.getElementById("newCampTarget").value;
-    const status = document.getElementById("newCampStatus").value || "active";
+    const targetRaw = document.getElementById("newCampTarget").value.trim();
+    const targetCalls = Number(targetRaw);
+    const status = document.getElementById("newCampStatus").value || "created";
 
     if (!name) {
-      showToast("Please enter a campaign name.", "error");
+      showCampaignFormError("Campaign name is required.");
       return;
     }
+    if (name.length > 120) {
+      showCampaignFormError("Campaign name must not exceed 120 characters.");
+      return;
+    }
+    if (!targetRaw || !Number.isInteger(targetCalls) || targetCalls < 1) {
+      showCampaignFormError("Target calls must be a positive whole number.");
+      return;
+    }
+    if (start_date && end_date && end_date < start_date) {
+      showCampaignFormError("End date cannot be earlier than start date.");
+      return;
+    }
+
+    const submitBtn = document.getElementById("btnSubmitNewCampaign");
+    const origText = submitBtn.textContent;
+    submitBtn.disabled = true;
+    submitBtn.innerHTML = `<span class="spinner-inline"></span> Saving...`;
 
     try {
       if (editId) {
@@ -2103,8 +2350,9 @@ function setupEventListeners() {
             description: desc,
             start_date,
             end_date,
-            target_calls: parseInt(target, 10) || 50
-          }
+            target_calls: targetCalls
+          },
+          suppressToast: true
         });
         showToast("Campaign updated successfully!");
       } else {
@@ -2116,11 +2364,12 @@ function setupEventListeners() {
             description: desc,
             start_date,
             end_date,
-            target_calls: parseInt(target, 10) || 50,
+            target_calls: targetCalls,
             status
-          }
+          },
+          suppressToast: true
         });
-        if (res.campaign && res.campaign.status === "active") {
+        if (res.campaign) {
           state.activeCampaignId = res.campaign.id;
         }
         showToast(res.message || "Campaign created!");
@@ -2128,7 +2377,12 @@ function setupEventListeners() {
       closeModal("modalNewCampaign");
       await syncCampaignDropdowns();
       loadViewData(state.activeView);
-    } catch (err) {}
+    } catch (err) {
+      showCampaignFormError(err.message || "Failed to save campaign.");
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = origText;
+    }
   });
 
   // Campaign Performance & Reassign & Agent Detail Modals
@@ -2205,7 +2459,7 @@ function setupEventListeners() {
   const prioCampSelect = document.getElementById("selectPrioritizationCampaign");
   if (prioCampSelect) {
     prioCampSelect.addEventListener("change", (e) => {
-      state.activeCampaignId = parseInt(e.target.value, 10) || 1;
+      state.activeCampaignId = parseInt(e.target.value, 10) || null;
       state.predictionsPage = 1;
       loadPredictions();
     });
@@ -2651,5 +2905,5 @@ function renderAnalyticsOutcomesChart(distribution) {
 
 document.addEventListener("DOMContentLoaded", () => {
   setupEventListeners();
-  navigateToView("leader-dashboard");
+  restoreSession();
 });

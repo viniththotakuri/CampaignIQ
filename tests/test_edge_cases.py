@@ -4,8 +4,8 @@ Verifies robustness against extreme demographic inputs, unknown categories, and 
 """
 
 import pytest
-from ml_engine import predict_single, prepare_customer_data
-from assignment_service import preview_workload_distribution
+from app.ml.ml_engine import predict_single, prepare_customer_data
+from app.services.assignment_service import preview_workload_distribution
 
 
 def test_edge_case_elderly_customer():

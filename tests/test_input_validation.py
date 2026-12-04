@@ -4,8 +4,8 @@ Validates customer fields, campaign parameters, and disposition outcomes
 """
 
 import pytest
-from models import User, Customer, Campaign, CallLog
-from campaign_service import create_campaign
+from app.models import User, Customer, Campaign, CallLog
+from app.services.campaign_service import create_campaign
 
 
 def test_user_password_hashing():

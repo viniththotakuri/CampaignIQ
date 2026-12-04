@@ -18,7 +18,42 @@
 </head>
 <body>
 
-  <div class="app-container">
+  <!-- ========================================================================
+       AUTHENTICATION LOGIN SCREEN
+       ======================================================================== -->
+  <div id="loginScreen" class="login-screen" style="display: none;">
+    <div class="login-card">
+      <div class="login-header">
+        <div class="brand-icon" style="width: 44px; height: 44px; margin: 0 auto 0.85rem;">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>
+          </svg>
+        </div>
+        <h1 style="font-size: 1.4rem; font-weight: 800; color: var(--color-text-primary); margin: 0;">CampaignIQ</h1>
+        <p style="font-size: 0.85rem; color: var(--color-text-secondary); margin-top: 0.3rem;">Banking Call Center Intelligence System</p>
+      </div>
+
+      <form id="loginForm" novalidate>
+        <div id="loginErrorAlert" class="form-alert-error" style="display: none; margin-bottom: 1rem;"></div>
+
+        <div class="form-group">
+          <label class="form-label" for="loginUsername">Username</label>
+          <input type="text" class="form-control" id="loginUsername" name="username" autocomplete="username" placeholder="Enter your username" required>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="loginPassword">Password</label>
+          <input type="password" class="form-control" id="loginPassword" name="password" autocomplete="current-password" placeholder="Enter your password" required>
+        </div>
+
+        <button type="submit" class="btn btn-primary" id="btnLoginSubmit" style="width: 100%; padding: 0.72rem 1rem; font-size: 0.92rem; justify-content: center;">
+          Sign In
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <div class="app-container" id="appShell" style="display: none;">
     
     <!-- ======================================================================
          SIDEBAR NAVIGATION
@@ -40,10 +75,10 @@
       <div class="sidebar-role-indicator">
         <div class="role-pill leader" id="sidebarRolePill">
           <span class="role-dot"></span>
-          <span id="sidebarRoleLabel">Team Leader</span>
+          <span id="sidebarRoleLabel">Signed Out</span>
         </div>
-        <button class="btn btn-sm btn-outline" id="btnQuickSwitch" title="Switch User Role" style="padding: 0.2rem 0.5rem; font-size: 0.72rem;">
-          Switch
+        <button class="btn btn-sm btn-outline" id="btnLogout" title="Sign Out" style="padding: 0.2rem 0.5rem; font-size: 0.72rem;">
+          Sign Out
         </button>
       </div>
 
@@ -160,10 +195,10 @@
       <!-- Sidebar Footer (Active User Profile) -->
       <div class="sidebar-footer">
         <div class="user-profile-mini">
-          <div class="avatar" id="sidebarAvatar">VM</div>
+          <div class="avatar" id="sidebarAvatar">--</div>
           <div>
-            <div class="user-meta-name" id="sidebarUserName">Vikram Malhotra</div>
-            <div class="user-meta-role" id="sidebarUserRole">Call Center Leader</div>
+            <div class="user-meta-name" id="sidebarUserName">Not signed in</div>
+            <div class="user-meta-role" id="sidebarUserRole">--</div>
           </div>
         </div>
       </div>
@@ -1269,6 +1304,7 @@
       </div>
       <div class="modal-body">
         <input type="hidden" id="editCampId">
+        <div id="campFormAlert" class="form-alert-error" style="display: none; margin-bottom: 1rem;"></div>
 
         <div class="form-grid-2">
           <div class="form-group">
@@ -1304,8 +1340,9 @@
         <div class="form-group" id="groupCampInitialStatus">
           <label class="form-label" for="newCampStatus">Initial Lifecycle Status</label>
           <select class="form-control" id="newCampStatus">
+            <option value="created" selected>Created (Activate Later)</option>
+            <option value="draft">Draft (Internal Planning)</option>
             <option value="active">Active (Ready for Customers & Predictions)</option>
-            <option value="created">Created (Activate Later)</option>
           </select>
         </div>
 
@@ -1361,58 +1398,7 @@
     </div>
   </div>
 
-  <!-- ==========================================================================
-       MODAL 4: SWITCH USER / LOGIN MODAL
-       ========================================================================== -->
-  <div class="modal-overlay" id="modalSwitchUser">
-    <div class="modal" style="max-width: 440px;">
-      <div class="modal-header">
-        <h3 class="modal-title">Switch Active Workspace</h3>
-        <button class="close-btn" id="btnCloseSwitchUserModal">&times;</button>
-      </div>
-      <div class="modal-body">
-        <p style="font-size: 0.85rem; color: var(--color-text-secondary); margin-bottom: 1rem;">
-          Select a Call Center team account to experience the role-specific permissions and workflow:
-        </p>
-        
-        <div style="display: flex; flex-direction: column; gap: 0.75rem;">
-          
-          <button class="btn btn-outline user-switch-card" data-username="leader" data-role="leader" style="justify-content: flex-start; padding: 0.85rem 1rem;">
-            <div class="avatar" style="background-color: var(--color-primary); margin-right: 0.75rem;">VM</div>
-            <div style="text-align: left;">
-              <div style="font-weight: 700; color: var(--color-text-primary);">Vikram Malhotra</div>
-              <div style="font-size: 0.75rem; color: var(--color-primary); font-weight: 600;">Call Center Team Leader</div>
-            </div>
-          </button>
-
-          <button class="btn btn-outline user-switch-card" data-username="agent1" data-role="agent" style="justify-content: flex-start; padding: 0.85rem 1rem;">
-            <div class="avatar" style="background-color: var(--color-secondary); margin-right: 0.75rem;">RS</div>
-            <div style="text-align: left;">
-              <div style="font-weight: 700; color: var(--color-text-primary);">Rahul Sharma</div>
-              <div style="font-size: 0.75rem; color: var(--color-secondary); font-weight: 600;">Calling Agent (Queue: High Priority)</div>
-            </div>
-          </button>
-
-          <button class="btn btn-outline user-switch-card" data-username="agent2" data-role="agent" style="justify-content: flex-start; padding: 0.85rem 1rem;">
-            <div class="avatar" style="background-color: var(--color-secondary); margin-right: 0.75rem;">PP</div>
-            <div style="text-align: left;">
-              <div style="font-weight: 700; color: var(--color-text-primary);">Priya Patel</div>
-              <div style="font-size: 0.75rem; color: var(--color-secondary); font-weight: 600;">Calling Agent</div>
-            </div>
-          </button>
-
-          <button class="btn btn-outline user-switch-card" data-username="agent3" data-role="agent" style="justify-content: flex-start; padding: 0.85rem 1rem;">
-            <div class="avatar" style="background-color: var(--color-secondary); margin-right: 0.75rem;">AV</div>
-            <div style="text-align: left;">
-              <div style="font-weight: 700; color: var(--color-text-primary);">Amit Verma</div>
-              <div style="font-size: 0.75rem; color: var(--color-secondary); font-weight: 600;">Calling Agent</div>
-            </div>
-          </button>
-
-        </div>
-      </div>
-    </div>
-  </div>
+  <!-- Legacy role switcher removed; authentication is strictly session-backed -->
 
   <!-- ==========================================================================
        MODAL 5: ADD / EDIT CUSTOMER FORM
@@ -1422,7 +1408,7 @@
       <div class="modal-header">
         <div>
           <h3 class="modal-title" id="customerModalTitle">Add New Customer</h3>
-          <p style="font-size: 0.78rem; color: var(--color-text-secondary);">Fields aligned with the SQLite schema & XGBoost ML pipeline (call duration excluded)</p>
+          <p style="font-size: 0.78rem; color: var(--color-text-secondary);">Fields aligned with the MySQL database schema & XGBoost ML pipeline (call duration excluded)</p>
         </div>
         <button class="close-btn" id="btnCloseCustomerFormModal">&times;</button>
       </div>

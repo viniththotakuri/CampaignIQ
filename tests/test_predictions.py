@@ -4,7 +4,7 @@ Verifies ML pipeline scoring, priority mapping, and leakage prevention
 """
 
 import pytest
-from ml_engine import predict_single, batch_score_customers, FEATURES
+from app.ml.ml_engine import predict_single, batch_score_customers, FEATURES
 
 
 def test_no_target_leakage_in_features():
